@@ -4,11 +4,8 @@
 import BaseOrderFetcher from "../../core/BaseOrderFetcher.js";
 import HahaAdapter from "../adapters/HahaAdapter.js";
 import Logger from "../../logger.js";
-import {
-  getCinemaFlag,
-  getCinemaCode,
-  removeLeadingZeros
-} from "@/utils/utils.js";
+import { getCinemaFlag, getCinemaCode } from "@/utils/utils.js";
+import { normalizeHahaSeatInfo } from "../hahaSeat.js";
 import svApi from "@/api/sv-api.js";
 import { platTokens } from "@/store/platTokens.js";
 import { GET_APP_INFO } from "@/common/constant.js";
@@ -58,12 +55,7 @@ export default class HahaOrderFetcher extends BaseOrderFetcher {
             b_id
           } = item;
 
-          const lockseat = seatInfo
-            ? seatInfo
-                .split(",")
-                .map(itemA => removeLeadingZeros(itemA + "座"))
-                .join(" ")
-            : "";
+          const lockseat = normalizeHahaSeatInfo(seatInfo);
 
           return {
             id,

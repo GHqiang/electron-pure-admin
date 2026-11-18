@@ -12,8 +12,11 @@ const queryStayOfferList = params =>
 const submitOffer = params => axios.post("/api/Synchro/toPrice", params);
 
 // 中签订单查询
-const stayTicketingList = params =>
-  axios.post("/api/Synchro/getOrderList", params, { timeout: 25 * 1000 });
+const stayTicketingList = (params, config = {}) =>
+  axios.post("/api/Synchro/getOrderList", params, {
+    timeout: 25 * 1000,
+    ...config
+  });
 
 // 确认接货
 const confirmOrder = params => axios.post("/api/Synchro/orderConfirm", params);

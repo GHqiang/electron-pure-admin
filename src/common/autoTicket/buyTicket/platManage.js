@@ -16,6 +16,11 @@ import { dictTable } from "@/store/dictTable";
 // 换座出票完成事件名（与出票记录页共用）
 import { TICKET_CODE_READY_EVENT } from "@/common/constant";
 import { buildOnlyTicketCodeRecordPatch } from "@/common/autoTicket/buyTicket/common/manualSeatChange";
+import {
+  HAHA_SEAT_INFO_LIST_PARAMS,
+  normalizeHahaSeatInfo,
+  refreshHahaSeatInfo
+} from "../../platform/hahaSeat.js";
 const dictStore = dictTable();
 
 // 省平台发货规则（平台推送）：
@@ -83,6 +88,8 @@ export default class PlatCommon {
       } else if (plat_name === "haha") {
         await this.startDeliver({ plat_name, bid });
         await mockDelay(2);
+        // 哈哈座位在确认接单后才由平台回填 seatInfo，解锁前先刷新一次（2026-11-18）
+        await this.refreshOrderSeat();
         unlockRes = await this.unlockSeat({
           plat_name,
           order_id: id,
@@ -161,6 +168,35 @@ export default class PlatCommon {
       }
       return unlockRes;
     }
+  }
+
+  // 出票前刷新平台座位：座位可能在订单确认后才由平台下发（目前仅哈哈如此），
+  // 拉单快照早于回填时 lockseat 为空，这里轮询刷新一次（2026-11-18）
+  async refreshOrderSeat() {
+    if (this.order?.plat_name !== "haha") return this.order?.lockseat || "";
+    if (String(this.order?.lockseat || "").trim()) {
+      return this.order.lockseat;
+    }
+    const orderNumber = this.order?.order_number;
+    const { seatInfo, attempts } = await refreshHahaSeatInfo({
+      fetchList: () =>
+        PLAT_API_OBJ.haha.stayTicketingList(HAHA_SEAT_INFO_LIST_PARAMS, {
+          // 刷新只等几秒，单次请求不沿用列表的 25 s 超时，避免拖住出票流程
+          timeout: 8 * 1000
+        }),
+      orderNumber
+    });
+    const lockseat = normalizeHahaSeatInfo(seatInfo);
+    if (lockseat) {
+      this.order.lockseat = lockseat;
+    }
+    this.logger.infoSave("哈哈座位刷新结果", {
+      order_number: orderNumber,
+      seatInfo,
+      lockseat,
+      attempts
+    });
+    return lockseat;
   }
 
   // 确认接单

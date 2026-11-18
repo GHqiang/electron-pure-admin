@@ -66,7 +66,8 @@ export default class HahaAdapter extends BasePlatformAdapter {
   async fetchTicketOrderList(params = {}) {
     try {
       const res = await this.api.stayTicketingList({
-        pageNo: 1,
+        // 分页键为 current（旧版与网页端一致）；此前重构误写为 pageNo，服务端忽略后只返回第 1 页
+        current: 1,
         pageSize: 10,
         total: 0,
         tab: 0,

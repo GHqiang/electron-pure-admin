@@ -101,6 +101,10 @@ export default class BaseBuyTicket {
           this.logger.error("平台解锁失败走转单逻辑");
           return await this.orderManage.transferOrder();
         }
+      } else if (!String(this.order.lockseat || "").trim()) {
+        // 4.1 未走解锁的路径（重新出票/测试单）：座位可能在订单确认后才由平台下发（如哈哈），
+        // 出票前补一次刷新；其它平台该方法内部直接返回，不受影响（2026-11-18）
+        await this.platManage.refreshOrderSeat?.();
       }
 
       this.offerRule.lockseat = this.order.lockseat;

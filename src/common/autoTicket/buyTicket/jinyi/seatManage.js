@@ -46,6 +46,13 @@ export default class SeatManage {
     const RETRY_MAX = 10;
 
     try {
+      // 无座位串说明平台未下发/刷新后仍为空：过滤结果必然为 0，直接失败，不再做 10 次盲重试（2026-11-18）
+      if (!String(this.order.lockseat || "").trim()) {
+        this.logger.errorSave(
+          "获取目标座位失败：订单无座位信息（平台未下发或刷新后仍为空）"
+        );
+        return { errorCode: "TARGET_SEAT_FAILED" };
+      }
       const params = this.getSeatParams(buyTicketInfo);
 
       // 首次查询
