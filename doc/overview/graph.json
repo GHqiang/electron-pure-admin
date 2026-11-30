@@ -1,0 +1,609 @@
+{
+  "_schema": {
+    "说明": "轻量知识图谱，描述平台/影院/核心模块之间的实体与关系。首次打底于2026-11-30，经18份平台/影院现状文档交叉核实后修正。后续随 overview 层同步更新。",
+    "entity.type 取值": [
+      "platform",
+      "cinema_series",
+      "core_base_class",
+      "queue",
+      "adapter",
+      "fetcher",
+      "module",
+      "shared_tool"
+    ],
+    "entity 字段": {
+      "id": "唯一标识，英文小写短横线，如 wanda / hunter-platform",
+      "type": "见上方取值",
+      "name": "中文展示名",
+      "doc": "关联的 overview 文档相对路径，如 doc/overview/cinemas/wanda.md（可为空，表示文档待创建）",
+      "code_paths": "关联的关键源码路径数组",
+      "status": "current / in_development / deprecated（可选）"
+    },
+    "relation 字段": {
+      "from": "源实体 id",
+      "to": "目标实体 id",
+      "type": "关系类型，如 depends_on / offers_via / extends / affects / special_rule_on",
+      "note": "简要说明"
+    }
+  },
+  "entities": [
+    {
+      "id": "base-platform-adapter",
+      "type": "core_base_class",
+      "name": "BasePlatformAdapter",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/BasePlatformAdapter.js"
+      ]
+    },
+    {
+      "id": "base-offer-queue",
+      "type": "core_base_class",
+      "name": "BaseOfferQueue",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/BaseOfferQueue.js"
+      ]
+    },
+    {
+      "id": "base-offer-price",
+      "type": "core_base_class",
+      "name": "BaseOfferPrice",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/BaseOfferPrice.js"
+      ]
+    },
+    {
+      "id": "base-ticket-queue",
+      "type": "core_base_class",
+      "name": "BaseTicketQueue",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/BaseTicketQueue.js"
+      ]
+    },
+    {
+      "id": "base-order-fetcher",
+      "type": "core_base_class",
+      "name": "BaseOrderFetcher",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/BaseOrderFetcher.js"
+      ]
+    },
+    {
+      "id": "base-buy-ticket",
+      "type": "core_base_class",
+      "name": "BaseBuyTicket",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/BaseBuyTicket.js"
+      ]
+    },
+    {
+      "id": "platform-factory",
+      "type": "module",
+      "name": "PlatformFactory",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/factories/PlatformFactory.js"
+      ]
+    },
+    {
+      "id": "queue-factory",
+      "type": "module",
+      "name": "QueueFactory",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/factories/QueueFactory.js"
+      ]
+    },
+    {
+      "id": "strategy-factory",
+      "type": "module",
+      "name": "StrategyFactory（出票策略工厂）",
+      "doc": "doc/overview/business-flow.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/index.js"
+      ]
+    },
+    {
+      "id": "lieren",
+      "type": "platform",
+      "name": "猎人",
+      "doc": "doc/overview/platforms/lieren.md",
+      "code_paths": [
+        "src/common/platform/adapters/LierenAdapter.js",
+        "src/common/platform/queues/LierenOfferQueue.js",
+        "src/common/platform/fetchers/LierenOrderFetcher.js"
+      ],
+      "status": "current",
+      "note": "报价/拉单层模板方法复用良好；出票层仍走旧platManage.js（与其他平台一致，并非唯一完整落地新架构）"
+    },
+    {
+      "id": "haha",
+      "type": "platform",
+      "name": "哈哈",
+      "doc": "doc/overview/platforms/haha.md",
+      "code_paths": [
+        "src/common/platform/adapters/HahaAdapter.js",
+        "src/common/platform/queues/HahaOfferQueue.js"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "mahua",
+      "type": "platform",
+      "name": "麻花",
+      "doc": "doc/overview/platforms/mahua.md",
+      "code_paths": [
+        "src/common/platform/adapters/MahuaAdapter.js",
+        "src/common/platform/queues/MahuaOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "offerHandleTimeout单独覆盖为120000ms（已核实确实生效），根因是金逸系列锁座候选多导致耗时长"
+    },
+    {
+      "id": "mangguo",
+      "type": "platform",
+      "name": "芒果",
+      "doc": "doc/overview/platforms/mangguo.md",
+      "code_paths": [
+        "src/common/platform/adapters/MangguoAdapter.js",
+        "src/common/platform/queues/MangguoOfferQueue.js"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "mayi",
+      "type": "platform",
+      "name": "蚂蚁",
+      "doc": "doc/overview/platforms/mayi.md",
+      "code_paths": [
+        "src/common/platform/adapters/MayiAdapter.js",
+        "src/common/platform/queues/MayiOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "已核实：skipOfferEndTimeCheck=true是死配置，MayiOfferQueue显式覆盖方法恒返回false，实际仍执行minOfferHandleEndTime截止检查"
+    },
+    {
+      "id": "yangcong",
+      "type": "platform",
+      "name": "洋葱",
+      "doc": "doc/overview/platforms/yangcong.md",
+      "code_paths": [
+        "src/common/platform/adapters/YangcongAdapter.js",
+        "src/common/platform/queues/YangcongOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "手续费率2%例外（已核实）"
+    },
+    {
+      "id": "yinghuasuan",
+      "type": "platform",
+      "name": "影划算",
+      "doc": "doc/overview/platforms/yinghuasuan.md",
+      "code_paths": [
+        "src/common/platform/adapters/YinghuasuanAdapter.js",
+        "src/common/platform/queues/YinghuasuanOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "转单免手续费例外；适配器层有自定义的待确认→确认接单→待出票两级流程，模板方法复用程度相对最低"
+    },
+    {
+      "id": "shangzhan",
+      "type": "platform",
+      "name": "商展",
+      "doc": "doc/overview/platforms/shangzhan.md",
+      "code_paths": [
+        "src/common/platform/adapters/ShangzhanAdapter.js",
+        "src/common/platform/queues/ShangzhanOfferQueue.js"
+      ],
+      "status": "deprecated",
+      "note": "已核实：已停用，PlatformFactory.js中注册已注释不再接入报价，但QueueFactory.js队列/抓取器注册仍保留，代码未清理，属中间态"
+    },
+    {
+      "id": "shoutu",
+      "type": "platform",
+      "name": "守兔",
+      "doc": "doc/overview/platforms/shoutu.md",
+      "code_paths": [
+        "src/common/platform/adapters/ShoutuAdapter.js",
+        "src/common/platform/queues/ShoutuOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "手续费按needInvoice分档（=1→1%，=0/缺失→6%）；doConfirmOrder仍是占位实现"
+    },
+    {
+      "id": "sheng",
+      "type": "platform",
+      "name": "省APP",
+      "doc": "doc/overview/platforms/sheng.md",
+      "code_paths": [
+        "src/common/platform/adapters/ShengAdapter.js",
+        "src/common/platform/queues/ShengOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "与票圣(piaosheng)是完全独立的两个平台，不要混淆"
+    },
+    {
+      "id": "piaosheng",
+      "type": "platform",
+      "name": "票圣",
+      "doc": "doc/overview/platforms/piaosheng.md",
+      "code_paths": [
+        "src/common/platform/adapters/PiaoShengAdapter.js",
+        "src/common/platform/queues/PiaoShengOfferQueue.js"
+      ],
+      "status": "current",
+      "note": "已核实：CLAUDE.md平台清单遗漏的第11个平台，与省APP(sheng)是完全独立的两个平台（配置、代码均分离），不是省APP的英文命名"
+    },
+    {
+      "id": "sfc",
+      "type": "cinema_series",
+      "name": "SFC(乐影)",
+      "doc": "doc/overview/cinemas/sfc.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/sfc/"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "ume",
+      "type": "cinema_series",
+      "name": "UME(小程序)",
+      "doc": "doc/overview/cinemas/ume.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/ume/"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "h5ume",
+      "type": "cinema_series",
+      "name": "H5UME",
+      "doc": "doc/overview/cinemas/h5ume.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/h5ume/"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "lma",
+      "type": "cinema_series",
+      "name": "LMA",
+      "doc": "doc/overview/cinemas/lma.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/lma/"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "chenxing",
+      "type": "cinema_series",
+      "name": "辰星",
+      "doc": "doc/overview/cinemas/chenxing.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/chenxing/"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "fenghuang",
+      "type": "cinema_series",
+      "name": "凤凰",
+      "doc": "doc/overview/cinemas/fenghuang.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/fenghuang/"
+      ],
+      "status": "current"
+    },
+    {
+      "id": "jinyi",
+      "type": "cinema_series",
+      "name": "金逸",
+      "doc": "doc/overview/cinemas/jinyi.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/jinyi/"
+      ],
+      "status": "current",
+      "note": "券分两条独立链路（电子券vs实体券，算价参数差异大）；同名不同类型券用quan_desc二次过滤；双接口取券去重合并"
+    },
+    {
+      "id": "wanda",
+      "type": "cinema_series",
+      "name": "万达",
+      "doc": "doc/overview/cinemas/wanda.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/wanda/"
+      ],
+      "status": "in_development",
+      "note": "已核实：核心出票链路已完整实现（6文件~176KB，超过金逸），已正式接入STRATEGY_MAP。【二次核实修正】后端城市映射service/路由/定时任务三层经核实已完整落地并挂载运行，并非最初判断的'未落地'（首次判断是检索范围不足导致的误判）"
+    },
+    {
+      "id": "movie-resolver",
+      "type": "shared_tool",
+      "name": "movieResolver(影片/场次匹配)",
+      "doc": "doc/overview/business-flow.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/common/movieResolver.js"
+      ]
+    },
+    {
+      "id": "login-helper",
+      "type": "shared_tool",
+      "name": "loginHelper(登录信息排序)",
+      "doc": "doc/overview/business-flow.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/common/loginHelper.js"
+      ]
+    },
+    {
+      "id": "cinema-resolver",
+      "type": "shared_tool",
+      "name": "cinemaResolver(影院匹配)",
+      "doc": "doc/overview/business-flow.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/common/cinemaResolver.js"
+      ]
+    },
+    {
+      "id": "seat-resolver",
+      "type": "shared_tool",
+      "name": "seatResolver(座位匹配)",
+      "doc": "doc/overview/business-flow.md",
+      "code_paths": [
+        "src/common/autoTicket/buyTicket/common/seatResolver.js"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "lieren",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": "LierenAdapter 继承 BasePlatformAdapter"
+    },
+    {
+      "from": "haha",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "mahua",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "mangguo",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "mayi",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "yangcong",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "yinghuasuan",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "shangzhan",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "shoutu",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "sheng",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "lieren",
+      "to": "base-offer-queue",
+      "type": "extends",
+      "note": "LierenOfferQueue 完整落地新架构模板方法（与哈哈/麻花/芒果/蚂蚁/洋葱/影划算等多数平台一致，并非唯一）"
+    },
+    {
+      "from": "haha",
+      "to": "base-offer-queue",
+      "type": "extends",
+      "note": "已核实：真实复用BaseOfferQueue模板方法，非占位继承"
+    },
+    {
+      "from": "mangguo",
+      "to": "base-offer-queue",
+      "type": "extends",
+      "note": "已核实：真实复用BaseOfferQueue模板方法，非占位继承"
+    },
+    {
+      "from": "sfc",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "ume",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "h5ume",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "lma",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "chenxing",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "fenghuang",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "jinyi",
+      "to": "base-buy-ticket",
+      "type": "extends",
+      "note": ""
+    },
+    {
+      "from": "strategy-factory",
+      "to": "sfc",
+      "type": "creates",
+      "note": "按 app_type_code 从 STRATEGY_MAP 实例化"
+    },
+    {
+      "from": "strategy-factory",
+      "to": "ume",
+      "type": "creates",
+      "note": ""
+    },
+    {
+      "from": "strategy-factory",
+      "to": "h5ume",
+      "type": "creates",
+      "note": ""
+    },
+    {
+      "from": "strategy-factory",
+      "to": "lma",
+      "type": "creates",
+      "note": ""
+    },
+    {
+      "from": "strategy-factory",
+      "to": "chenxing",
+      "type": "creates",
+      "note": ""
+    },
+    {
+      "from": "strategy-factory",
+      "to": "fenghuang",
+      "type": "creates",
+      "note": ""
+    },
+    {
+      "from": "strategy-factory",
+      "to": "jinyi",
+      "type": "creates",
+      "note": ""
+    },
+    {
+      "from": "base-ticket-queue",
+      "to": "base-platform-adapter",
+      "type": "not_integrated",
+      "note": "已核实确认（2026-11-30）：出票流程（解锁/确认接单/提交取票码/转单）对全部平台（含猎人）均未接入适配器，实际走src/common/autoTicket/buyTicket/platManage.js旧PlatCommon类，是当前最主要的架构技术债"
+    },
+    {
+      "from": "sfc",
+      "to": "movie-resolver",
+      "type": "depends_on",
+      "note": "SERIES_CONFIG中定义sfc_applet的getShowList/getShowTime/getHallName映射"
+    },
+    {
+      "from": "lma",
+      "to": "movie-resolver",
+      "type": "depends_on",
+      "note": ""
+    },
+    {
+      "from": "ume",
+      "to": "movie-resolver",
+      "type": "depends_on",
+      "note": ""
+    },
+    {
+      "from": "chenxing",
+      "to": "movie-resolver",
+      "type": "depends_on",
+      "note": ""
+    },
+    {
+      "from": "fenghuang",
+      "to": "movie-resolver",
+      "type": "depends_on",
+      "note": ""
+    },
+    {
+      "from": "wanda",
+      "to": "base-offer-queue",
+      "type": "depends_on",
+      "note": "可通过bigChainSeriesConcurrency单独调大并发上限，属大连锁影院"
+    },
+    {
+      "from": "sfc",
+      "to": "base-offer-queue",
+      "type": "depends_on",
+      "note": "可通过bigChainSeriesConcurrency单独调大并发上限，属大连锁影院"
+    },
+    {
+      "from": "ume",
+      "to": "base-offer-queue",
+      "type": "depends_on",
+      "note": "可通过bigChainSeriesConcurrency单独调大并发上限，属大连锁影院"
+    },
+    {
+      "from": "mahua",
+      "to": "base-offer-queue",
+      "type": "special_rule_on",
+      "note": "platform-config.js的features单独覆盖offerHandleTimeout=120000ms"
+    },
+    {
+      "from": "mayi",
+      "to": "base-offer-queue",
+      "type": "special_rule_on",
+      "note": "已核实修正：skipOfferEndTimeCheck=true是死配置，MayiOfferQueue显式覆盖_shouldSkipOfferEndTimeCheck()恒返回false，蚂蚁实际仍执行minOfferHandleEndTime截止检查（并非'不生效'）"
+    },
+    {
+      "from": "lieren",
+      "to": "base-offer-queue",
+      "type": "special_rule_on",
+      "note": "专属已走机器报价检查 + 9-23点报价时间窗口限制(lierenFixedOfferToPlatTimeRange)"
+    },
+    {
+      "from": "piaosheng",
+      "to": "base-platform-adapter",
+      "type": "extends",
+      "note": "已核实存在独立的PiaoShengAdapter.js"
+    },
+    {
+      "from": "shangzhan",
+      "to": "platform-factory",
+      "type": "deregistered_from",
+      "note": "已核实：PlatformFactory.js中的import和注册均被注释，不再接入报价；但QueueFactory.js队列/抓取器注册仍保留，代码未清理"
+    }
+  ]
+}
