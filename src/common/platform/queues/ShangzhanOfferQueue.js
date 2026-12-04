@@ -12,6 +12,7 @@ import {
   parseTimeStr
 } from "@/utils/utils.js";
 import { GET_APP_INFO } from "@/common/constant.js";
+import { checkFilmBlocked } from "@/utils/blockedFilm.js";
 import Logger from "../../logger.js";
 
 /**
@@ -81,6 +82,8 @@ export default class ShangzhanOfferQueue extends BaseOfferQueue {
           };
         })
         .filter(item => {
+          // 全局电影黑名单：优先于所有报价规则，命中即舍弃不报价
+          if (checkFilmBlocked(item.film_name).blocked) return false;
           const appFlag = getCinemaFlag(item);
           // 如果没有对应登录信息先过滤掉
           const appLoginInfo = getCinemaLoginInfoList().find(
