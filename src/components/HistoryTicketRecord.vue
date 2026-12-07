@@ -547,7 +547,15 @@
           v-model="seatForm.seatText"
           placeholder="如 3排7座,3排8座"
           clearable
-        />
+        >
+          <template #append>
+            <el-button
+              :disabled="!seatForm.oldSeat"
+              @click="seatForm.seatText = seatForm.oldSeat"
+              >填入原座位</el-button
+            >
+          </template>
+        </el-input>
         <div class="seat-field__tip">
           格式「x排y座」，多个座位用逗号或空格分隔，座位数需与票数一致
         </div>

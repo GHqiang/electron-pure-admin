@@ -76,6 +76,33 @@
         >
       </div>
       <div class="flex-yc m-t-10">
+        <el-input
+          v-model="blockFilmInput"
+          style="max-width: 360px; margin-right: 15px"
+          placeholder="输入完整影片名，回车或点添加"
+          clearable
+          @keyup.enter="addBlockedFilm"
+        >
+          <template #prepend>全局屏蔽电影</template>
+          <template #append>
+            <el-button text @click="addBlockedFilm">添加</el-button>
+          </template>
+        </el-input>
+        <span class="red">命中后所有规则、所有状态都不报价</span>
+      </div>
+      <div v-if="blockedFilms.length" class="flex-yc m-t-10 rc-block-film-list">
+        <el-tag
+          v-for="film in blockedFilms"
+          :key="film"
+          type="danger"
+          closable
+          disable-transitions
+          @close="removeBlockedFilm(film)"
+        >
+          {{ film }}
+        </el-tag>
+      </div>
+      <div class="flex-yc m-t-10">
         <span>卢米埃是否用券：</span>
         <el-radio-group v-model="lmaIsUseQuan" @change="lmaIsUseQuanChange">
           <el-radio value="1">是</el-radio>
@@ -83,13 +110,19 @@
         </el-radio-group>
       </div>
       <div class="flex-yc m-t-10" style="align-items: flex-start">
-        <span style="margin-top: 6px; margin-right: 10px;">禁用指定系列影院报价：</span>
-        <el-checkbox-group v-model="disableAppTypeList" @change="disableAppTypeListChange">
+        <span style="margin-top: 6px; margin-right: 10px"
+          >禁用指定系列影院报价：</span
+        >
+        <el-checkbox-group
+          v-model="disableAppTypeList"
+          @change="disableAppTypeListChange"
+        >
           <el-checkbox
             v-for="(name, code) in APP_TYPE_OBJ"
             :key="code"
             :label="code"
-          >{{ name }}</el-checkbox>
+            >{{ name }}</el-checkbox
+          >
         </el-checkbox-group>
       </div>
     </div>
@@ -138,6 +171,25 @@ const dictStore = dictTable();
 const nameMatchStore = nameMatchTable();
 
 import { IN_RULE_LIST, APP_TYPE_OBJ } from "@/common/constant.js";
+import { getBlockedFilms, setBlockedFilms } from "@/utils/blockedFilm.js";
+
+// 全局屏蔽电影清单
+const blockedFilms = ref(getBlockedFilms());
+const blockFilmInput = ref("");
+const addBlockedFilm = () => {
+  const name = String(blockFilmInput.value || "").trim();
+  if (!name) return;
+  const next = [...blockedFilms.value, name];
+  setBlockedFilms(next);
+  blockedFilms.value = getBlockedFilms();
+  blockFilmInput.value = "";
+  ElMessage.success(`已屏蔽「${name}」：该影片所有规则都不再报价`);
+};
+const removeBlockedFilm = name => {
+  setBlockedFilms(blockedFilms.value.filter(item => item !== name));
+  blockedFilms.value = getBlockedFilms();
+  ElMessage.success(`已取消屏蔽「${name}」`);
+};
 // 是否超限报价
 let isOpenOverrunOffer = localStorage.getItem("isOverrunOffer") == 1;
 const isOverrunOffer = ref(isOpenOverrunOffer ? true : false);
@@ -227,7 +279,10 @@ try {
   disableAppTypeListArr = [];
 }
 // 兼容旧版单开关：1=禁用凤凰云智h5，迁移后清除旧开关
-if (!disableAppTypeListValue && window.localStorage.getItem("h5umeIsClose") == "1") {
+if (
+  !disableAppTypeListValue &&
+  window.localStorage.getItem("h5umeIsClose") == "1"
+) {
   disableAppTypeListArr = ["ume_h5"];
   window.localStorage.removeItem("h5umeIsClose");
 }
@@ -295,15 +350,24 @@ const setNameTableList = async () => {
   display: flex;
   align-items: center;
 }
+
 .red {
   color: red;
 }
+
 .m-t-10 {
   margin-top: 10px;
 }
+
 .tips .el-divider__text {
-  background: transparent;
-  color: red;
   font-size: 24px;
+  color: red;
+  background: transparent;
+}
+
+.rc-block-film-list {
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: 900px;
 }
 </style>

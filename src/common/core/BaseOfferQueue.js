@@ -29,6 +29,7 @@ import {
   stopFetchAlarmMonitor,
   countFetchFailLogs
 } from "./fetchAlarmMonitor.js";
+import { checkFilmBlocked } from "@/utils/blockedFilm.js";
 const dictStore = dictTable();
 const tokens = platTokens();
 
@@ -1528,6 +1529,25 @@ export default class BaseOfferQueue {
         }
         if (!anyRoleLoginCache.get(appName)) continue;
       }
+      // 全局电影黑名单：优先于所有报价规则（不管规则配没配、什么状态），命中即舍弃不报价。
+      // 以 reason=blocked_film 进入 quoteable，由 _recordQuoteableEvidence 走既有 discard 证据链。
+      const filmName = order.film_name ?? order.movie_name ?? "";
+      const filmBlock = checkFilmBlocked(filmName);
+      if (filmBlock.blocked) {
+        quoteable.push({
+          order,
+          detail: {
+            app_name: detail.app_name || order.app_name || order.appName || "",
+            reason: "blocked_film",
+            detail: {
+              source: "blockedFilm",
+              film_name: filmName,
+              matched: filmBlock.matched
+            }
+          }
+        });
+        continue;
+      }
       quoteable.push({ order, detail });
     }
     return quoteable;
@@ -1626,6 +1646,9 @@ export default class BaseOfferQueue {
         return "入队前丢弃：无可用登录（登录信息不完整：缺 mobile 或 session_id）";
       }
       return "入队前丢弃：无可用登录（未登录或登录不属于当前用户）";
+    }
+    if (reason === "blocked_film") {
+      return `入队前丢弃：影片已被全局屏蔽（${extra.film_name || ""}，命中「${extra.matched || ""}」）`;
     }
     return `入队前丢弃：不可报价（${reason || "unknown"}）`;
   }
