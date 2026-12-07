@@ -27,9 +27,10 @@ import svApi from "@/api/sv-api";
 import Logger from "@/common/logger";
 
 export default class LmaOrderManage {
-  constructor(order, logger, platManage, isTestOrder) {
+  constructor(order, logger, platManage, isTestOrder, platformAdapter) {
     this.logger = logger;
-    this.platManage = platManage;
+    this.platManage = platManage; // 已废弃，出票流程改走 platformAdapter
+    this.platformAdapter = platformAdapter; // 平台适配器（提交取票码/转单走适配器）
     this.order = order;
     this.appFlag = order.app_name;
     this.appApi = APP_API_OBJ[order.app_name];
@@ -116,12 +117,11 @@ export default class LmaOrderManage {
   async getQrcodeUploadByPlat({ qrcode, orderInfo, flag = 1 }) {
     try {
       // 提交取票码
-      const submitRes = await this.platManage.submitTicketCode({
+      const submitRes = await this.platformAdapter.submitTicketCode(
+        JSON.parse(JSON.stringify(orderInfo)),
         qrcode,
-        flag,
-        logger: this.logger,
-        orderInfo: JSON.parse(JSON.stringify(orderInfo))
-      });
+        { logger: this.logger, flag }
+      );
       if (!submitRes || submitRes?.error) {
         this.logger.errorSave("订单提交取票码失败");
         let errInfo = formatErrInfo(submitRes?.error);
@@ -187,7 +187,10 @@ export default class LmaOrderManage {
       });
       return null;
     }
-    return await this.platManage.orderTransferByPlat(errMsg, errInfo);
+    return await this.platformAdapter.transferOrder(this.order, errMsg, {
+      logger: this.logger,
+      errInfo
+    });
   }
 
   // 更新卡余额

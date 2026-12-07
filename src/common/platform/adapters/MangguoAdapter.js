@@ -6,6 +6,14 @@ import mangguoApi from "@/api/mangguo-api.js";
 
 /**
  * 芒果平台适配器
+ *
+ * 出票流程承载说明（整改说明见 doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）：
+ * - 解锁座位 unlockSeat / 提交取票码 submitTicketCode / 转单 transferOrder：
+ *   均由基类通用实现 + platform-config.mangguo 的 unlockParams/submitParams/transferParams 承载，
+ *   行为等同原 platManage.js 的 mangguo 分支（三处config差异已核实修正，详见设计文档mangguo核实记录）。
+ * - 申请换座 applyChangeSeat：本类不单独实现，走 BasePlatformAdapter 默认实现——复刻旧
+ *   platManage.applyChangeSeat 对"无 applySeatChange 接口平台"的行为（记降级日志 + 推送 +
+ *   返回 false，出票流程继续走转单），不抛错、不改变原有失败分支。
  */
 export default class MangguoAdapter extends BasePlatformAdapter {
   /**

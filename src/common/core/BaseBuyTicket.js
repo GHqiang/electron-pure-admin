@@ -8,6 +8,21 @@ import {
 } from "@/utils/utils.js";
 import svApi from "@/api/sv-api";
 import { platTokens } from "@/store/platTokens";
+import platformFactory from "@/common/factories/PlatformFactory.js";
+
+// 出票流程接入平台适配器整改（整改说明见
+// doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）：
+// 原 platManage.js 的 startDeliver() 方法里有分支的5个平台，解锁前需要先确认接单
+// （对应 Adapter 的 confirmOrder → unlockSeat 两步调用）；其余平台直调 unlockSeat。
+// 注意：不能改成"对所有平台统一调用 confirmOrder"——lieren 的 confirmOrder(params)
+// 是报价阶段签名，会覆盖基类语义，统一调用会误触发错误的 API 调用（已核实并否决该简化方案）。
+const PLATFORMS_NEED_CONFIRM_BEFORE_UNLOCK = [
+  "sheng",
+  "haha",
+  "shoutu",
+  "mahua",
+  "piaosheng"
+];
 
 const tokens = platTokens();
 
@@ -32,6 +47,12 @@ export default class BaseBuyTicket {
     this.order = order; // 订单信息
     this.isTestOrder = isTestOrder; // 是否是测试订单
     this.logger = logger; // 日志模块
+    // 出票流程接入平台适配器（整改说明见 doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）：
+    // 按订单的 plat_name 从工厂取（或创建）对应平台的共享适配器实例。注意该实例按平台名缓存、logger 只在首次创建时绑定，
+    // 后续所有方法调用都必须显式传入 { logger: this.logger }（通过 options 参数）以避免跨订单日志串写，不能依赖适配器自带的 logger。
+    this.platformAdapter = order.plat_name
+      ? platformFactory.get(order.plat_name, logger)
+      : null;
     this.currentParamsList = []; // 当前登录参数列表
     this.currentParamsInx = 0; // 当前登录参数索引
     this.currentSessionId = ""; // 当前session_id
@@ -93,9 +114,24 @@ export default class BaseBuyTicket {
       this.logger.infoSave("校验报价规则允许出票");
 
       // 4、平台解锁座位(重新出票不需要解锁座位)
+      const platformAdapterOptions = { logger: this.logger };
       if (!this.isTestOrder && !this.order.isAgain) {
         this.logger.infoSave("开始准备解锁座位");
-        const unlockRes = await this.platManage.unlockSeatByPlat();
+        if (
+          PLATFORMS_NEED_CONFIRM_BEFORE_UNLOCK.includes(this.order.plat_name)
+        ) {
+          await this.platformAdapter.confirmOrder(
+            this.order,
+            platformAdapterOptions
+          );
+        }
+        const unlockRes = await this.platformAdapter.unlockSeat(
+          this.order,
+          null,
+          platformAdapterOptions
+        );
+        // 日志文案对齐旧 platManage.unlockSeatByPlat 的收尾日志（失败时也记，便于比对）
+        this.logger.infoSave("订单首次解锁座位完成");
         if (!unlockRes) {
           this.logger.infoSave("平台解锁失败准备走转单逻辑");
           this.logger.error("平台解锁失败走转单逻辑");
@@ -104,7 +140,12 @@ export default class BaseBuyTicket {
       } else if (!String(this.order.lockseat || "").trim()) {
         // 4.1 未走解锁的路径（重新出票/测试单）：座位可能在订单确认后才由平台下发（如哈哈），
         // 出票前补一次刷新；其它平台该方法内部直接返回，不受影响（2026-11-18）
-        await this.platManage.refreshOrderSeat?.();
+        // 可选链兜底：plat_name 为空或平台未注册适配器（如已停用商展）时跳过刷新，
+        // 对齐旧逻辑"非 haha 平台无操作"的行为，不因 adapter 缺失中断出票
+        await this.platformAdapter?.refreshOrderSeat?.(
+          this.order,
+          platformAdapterOptions
+        );
       }
 
       this.offerRule.lockseat = this.order.lockseat;

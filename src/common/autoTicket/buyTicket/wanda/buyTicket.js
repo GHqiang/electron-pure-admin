@@ -45,7 +45,8 @@ class WandaBuyTicket extends BaseBuyTicket {
       this.order,
       this.logger,
       this.platManage,
-      this.isTestOrder
+      this.isTestOrder,
+      this.platformAdapter
     );
     // cinemaManage 和 cardQuanManage 延迟初始化
   }
@@ -176,10 +177,10 @@ class WandaBuyTicket extends BaseBuyTicket {
           ) {
             this.logger.infoSave("获取目标座位失败，订单走申请换座逻辑");
             this._hasAppliedChangeSeat = true;
-            const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-              ...item,
-              logger: this.logger
-            });
+            const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+              this.order,
+              { logger: this.logger }
+            );
             if (isApplyChangeSeat === true) {
               return {
                 transferParams: { transfer_fee: 0 },
@@ -305,10 +306,10 @@ class WandaBuyTicket extends BaseBuyTicket {
         ) {
           this.logger.infoSave("获取目标座位失败，订单走申请换座逻辑");
           this._hasAppliedChangeSeat = true;
-          const applyRes = await this.platManage.applyChangeSeat({
-            ...item,
-            logger: this.logger
-          });
+          const applyRes = await this.platformAdapter.applyChangeSeat(
+            this.order,
+            { logger: this.logger }
+          );
 
           if (applyRes?.retryLock) {
             // 申请换座返回"有原座"：原座可能已被释放（之前锁失败是因座位被临时占用）

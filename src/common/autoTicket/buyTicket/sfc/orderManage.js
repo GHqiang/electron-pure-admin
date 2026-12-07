@@ -43,10 +43,12 @@ export default class SfcOrderManage {
     platManage,
     isTestOrder,
     getCurrentParams,
-    seatManage
+    seatManage,
+    platformAdapter
   ) {
     this.logger = logger;
-    this.platManage = platManage;
+    this.platManage = platManage; // 已废弃，出票流程改走 platformAdapter
+    this.platformAdapter = platformAdapter; // 平台适配器（提交取票码/转单走适配器）
     this.order = order;
     this.appFlag = order.app_name;
     this.appApi = APP_API_OBJ[order.app_name];
@@ -673,12 +675,11 @@ export default class SfcOrderManage {
     const { plat_name, order_number } = orderInfo;
     try {
       // 10、提交取票码
-      const submitRes = await this.platManage.submitTicketCode({
+      const submitRes = await this.platformAdapter.submitTicketCode(
+        JSON.parse(JSON.stringify(orderInfo)),
         qrcode,
-        flag,
-        logger,
-        orderInfo: JSON.parse(JSON.stringify(orderInfo))
-      });
+        { logger, flag }
+      );
       if (!submitRes || submitRes?.error) {
         logger.errorSave("订单提交取票码失败");
 
@@ -748,7 +749,10 @@ export default class SfcOrderManage {
       });
       return;
     }
-    return await this.platManage.orderTransferByPlat(errMsg, errInfo);
+    return await this.platformAdapter.transferOrder(this.order, errMsg, {
+      logger: this.logger,
+      errInfo
+    });
   }
 
   /**

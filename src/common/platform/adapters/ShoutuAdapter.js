@@ -3,9 +3,29 @@
 
 import BasePlatformAdapter from "../../core/BasePlatformAdapter.js";
 import shoutuApi from "@/api/shoutu-api.js";
+import { mockDelay, generateTicketImage, uploadBlobImage, sendWxPusherMessage } from "@/utils/utils.js";
 
 /**
  * 守兔平台适配器
+ *
+ * 出票流程承载说明（整改说明见 doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）：
+ * - 确认接单 confirmOrder/doConfirmOrder：**本类重写 doConfirmOrder**。原 platManage.js
+ *   的 startDeliver() 方法里 shoutu 分支（调用 confirmOrder API，参数 { orderUUID }）
+ *   真正生效，之前占位版本"确认接单功能待实现"是迁移前的遗留说法。
+ * - 解锁座位 unlockSeat：**本类重写**。原 unlockSeat 方法体内（不是路由层）对 shoutu
+ *   有特殊语义——先调用 getIsUnlock 查询订单是否真的需要解锁（isTppLock 标志），不需要
+ *   则直接返回"订单无需解锁"，不调用真正的解锁 API；需要才调用 unlockSeat API。
+ *   此判断必须保留在 Adapter 侧，不能简化成基类默认的"按平台配置决定"模式（这段判断
+ *   位于原 unlockSeat 方法体内，重试时会重新执行）。原路由层（unlockSeatByPlat）
+ *   确认接单后还有 1 秒延迟——只在首次确认接单后执行一次、不随解锁重试重复，
+ *   已改放到 doConfirmOrder 末尾（与 haha/sheng 同理，不在 unlockSeat 内重复）。
+ * - 提交取票码 submitTicketCode：覆盖 _buildSubmitTicketParams 钩子（需要先生成/上传
+ *   取票码图片，上传失败即中止；json 字段需要 realSeat/realSeatIndexList 的座位字符串
+ *   解析，以及 deleteImageStr/userUUID/isChangeSeat 等字段，原 platform-config 的
+ *   submitParams 遗漏了后面几个字段，已不再使用该配置）。
+ * - 转单 transferOrder：由基类通用实现 + transferParams 承载，但发现原 config 的
+ *   reason 字段用了 `reason || ""`，而 platManage.js 原始分支硬编码空字符串、完全忽略
+ *   传入 reason，已修正 config 对齐（与 yinghuasuan 同类问题）。
  */
 export default class ShoutuAdapter extends BasePlatformAdapter {
   /**
@@ -132,12 +152,121 @@ export default class ShoutuAdapter extends BasePlatformAdapter {
 
   /**
    * 确认接单（守兔平台需要确认接单）
+   * 迁移自 platManage.js 的 startDeliver() 方法里 shoutu 分支。
+   * 原路由层（unlockSeatByPlat）确认接单后还有 1 秒延迟——只在首次确认接单后执行
+   * 一次，不随解锁重试重复，因此放在本方法末尾（与 haha/sheng 同理）。
    * @param {Object} order - 订单信息
+   * @param {Object} [options] - 可选，{ logger?: Logger }
    * @returns {Promise<Object>} 接单结果
    */
-  async doConfirmOrder(order) {
-    // 守兔平台需要确认接单，但旧实现中没有相关逻辑
-    // 如果需要实现，可以在这里添加
-    return { msg: "确认接单功能待实现" };
+  async doConfirmOrder(order, options = {}) {
+    const log = this._getLogger(options);
+    console.warn("守兔准备接单", { orderUUID: order?.id });
+    let res;
+    try {
+      const params = { orderUUID: order?.id };
+      log.infoSave("确认接单参数", { params });
+      res = await this.api.confirmOrder(params);
+      log.infoSave("确认接单返回", res);
+    } catch (error) {
+      log.errorSave("确认接单异常", { error });
+    }
+    // 对齐旧实现：startDeliver 内部吞异常，路由层无论接单成败都会延时 1 秒再解锁
+    await mockDelay(1);
+    return res;
+  }
+
+  /**
+   * 解锁座位（覆盖基类 unlockSeat）
+   * 迁移自 platManage.js 的 unlockSeat() 方法体内对 shoutu 的特殊语义：
+   * 先调用 getIsUnlock 查询订单是否真的需要解锁（isTppLock 标志），不需要则直接返回
+   * "订单无需解锁"，不调用真正的解锁 API；需要解锁时才委托给基类通用解锁流程
+   * （重试机制/unlockParams 等仍由基类承载）。
+   * @param {Object} order - 订单信息
+   * @param {number} [retryCount] - 剩余重试次数；未传入时取平台配置
+   * @param {Object} [options] - 可选，{ logger?: Logger }
+   * @returns {Promise<Object>} 解锁结果
+   */
+  async unlockSeat(order, retryCount = null, options = {}) {
+    const log = this._getLogger(options);
+    if (retryCount === null) {
+      retryCount = this.config.features.unlockRetry?.maxAttempts ?? 3;
+    }
+    try {
+      const result = await this.api.getIsUnlock({ orderUUID: order?.id });
+      log.infoSave("获取是否需要解锁返回", result);
+      if (!result?.data?.isTppLock) {
+        return { msg: "订单无需解锁" };
+      }
+    } catch (error) {
+      // 对齐旧行为：getIsUnlock 在原内层 unlockSeat 的 try 内，异常会进 trial 重试、
+      // 耗尽返回 undefined 走转单；委托基类统一处理（分类直返/重试/耗尽语义一致）
+      return this.handleUnlockError(error, order, retryCount, options);
+    }
+    return super.unlockSeat(order, retryCount, options);
+  }
+
+  /**
+   * 构造提交取票码的请求参数（覆盖基类钩子 _buildSubmitTicketParams）
+   * 迁移自 platManage.js 的 submitTicketCode() 方法里 shoutu 分支：先生成取票码图片
+   * 并上传，上传失败则提前中止；json 字段里 realSeat/realSeatIndexList 需要从
+   * lockseat 字符串解析出"排"/"座"数字，须与原逻辑完全一致（不能用 config 里
+   * 遗漏了部分字段的 submitParams）。
+   * @param {Object} order - 订单信息
+   * @param {string} qrcode - 取票码
+   * @param {Object} [options] - 可选，{ logger?: Logger }
+   * @returns {Promise<{params?: Object, result?: Object}>}
+   */
+  async _buildSubmitTicketParams(order, qrcode, options = {}) {
+    const log = this._getLogger(options);
+    const blob = await generateTicketImage({ ...order, qrcode });
+    const fileUrl = await uploadBlobImage({
+      blob,
+      url: "https://gw.taototo.cn/movie/api/ticket/ticketImgUpload",
+      params: {
+        orderUUID: order.id,
+        userUUID: window.localStorage.getItem("shoutuPlatUserUUID") || ""
+      },
+      plat_name: "shoutu",
+      logger: log
+    });
+    if (!fileUrl) {
+      log.infoSave("守兔获取取票码图片失败,需手动上传");
+      sendWxPusherMessage({
+        orderInfo: order,
+        transferTip: "守兔获取取票码图片失败,需手动上传",
+        failReason: "守兔获取取票码图片失败,需手动上传"
+      });
+      return {
+        result: { code: 1, msg: "守兔获取取票码图片失败,需手动上传" }
+      };
+    }
+    const lockseat = order.lockseat || "";
+    return {
+      params: {
+        json: JSON.stringify({
+          orderUUID: order.id,
+          orderTicketCodeList: [
+            {
+              code: qrcode,
+              realSeat: lockseat
+                .split(" ")
+                .map(item => item + "(列)")
+                .join(","),
+              splitType: 0,
+              realSeatIndexList: lockseat.split(" ").map(item => ({
+                column: item.split("排")[1].split("座")[0],
+                row: item.split("排")[0]
+              })),
+              id: 0
+            }
+          ],
+          realSeat: "",
+          deleteImageStr: "",
+          userUUID: window.localStorage.getItem("shoutuPlatUserUUID"),
+          isChangeSeat: 0
+        })
+      }
+    };
   }
 }

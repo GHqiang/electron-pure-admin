@@ -86,9 +86,17 @@ function buildCouponPayments(useQuan, card_id, quan_fee) {
 }
 
 export default class H5UmeOrderManage {
-  constructor(order, logger, platManage, isTestOrder, getCurrentParams) {
+  constructor(
+    order,
+    logger,
+    platManage,
+    isTestOrder,
+    getCurrentParams,
+    platformAdapter
+  ) {
     this.logger = logger;
-    this.platManage = platManage;
+    this.platManage = platManage; // 已废弃，出票流程改走 platformAdapter
+    this.platformAdapter = platformAdapter; // 平台适配器（提交取票码/转单走适配器）
     this.order = order;
     this.appFlag = order.app_name;
     this.appApi = APP_API_OBJ[order.app_name];
@@ -794,12 +802,11 @@ export default class H5UmeOrderManage {
         return;
       }
       this.logger.infoSave("非异步获取订单支付结果成功");
-      const submitRes = await this.platManage.submitTicketCode({
+      const submitRes = await this.platformAdapter.submitTicketCode(
+        JSON.parse(JSON.stringify(orderInfo)),
         qrcode,
-        flag: 1,
-        logger: this.logger,
-        orderInfo: JSON.parse(JSON.stringify(orderInfo))
-      });
+        { logger: this.logger, flag: 1 }
+      );
       return { submitRes, qrcode };
     } catch (error) {
       this.logger.errorSave("出票最后处理发现异常", { error });
@@ -895,12 +902,11 @@ export default class H5UmeOrderManage {
         });
         return;
       }
-      await this.platManage.submitTicketCode({
+      await this.platformAdapter.submitTicketCode(
+        JSON.parse(JSON.stringify(orderInfo)),
         qrcode,
-        flag: 2,
-        logger,
-        orderInfo: JSON.parse(JSON.stringify(orderInfo))
-      });
+        { logger, flag: 2 }
+      );
       // 上送异步轮询获取取票码成功日志
       logger.logUpload();
     } catch (error) {
@@ -960,6 +966,9 @@ export default class H5UmeOrderManage {
       });
       return;
     }
-    return await this.platManage.orderTransferByPlat(errMsg, errInfo);
+    return await this.platformAdapter.transferOrder(this.order, errMsg, {
+      logger: this.logger,
+      errInfo
+    });
   }
 }

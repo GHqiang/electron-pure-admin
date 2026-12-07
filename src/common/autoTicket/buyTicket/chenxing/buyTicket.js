@@ -72,7 +72,8 @@ class ChenxingBuyTicket extends BaseBuyTicket {
       this.order,
       this.logger,
       this.platManage,
-      this.isTestOrder
+      this.isTestOrder,
+      this.platformAdapter
     );
     // cinemaManage 和 cardQuanManage 延迟初始化
   }
@@ -192,10 +193,10 @@ class ChenxingBuyTicket extends BaseBuyTicket {
             this.logger.errorSave("降级-申请换座-进入", {
               原因: "获取目标座位失败"
             });
-            const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-              ...item,
-              logger: this.logger
-            });
+            const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+              this.order,
+              { logger: this.logger }
+            );
             if (isApplyChangeSeat === true) {
               return {
                 transferParams: { transfer_fee: 0 },
@@ -301,10 +302,10 @@ class ChenxingBuyTicket extends BaseBuyTicket {
           this.logger.errorSave("降级-申请换座-进入", {
             原因: errInfo || "锁座失败"
           });
-          const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-            ...item,
-            logger: this.logger
-          });
+          const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+            this.order,
+            { logger: this.logger }
+          );
           if (isApplyChangeSeat === true) {
             return {
               transferParams: {

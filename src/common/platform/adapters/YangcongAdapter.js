@@ -6,6 +6,13 @@ import yangcongApi from "@/api/yangcong-api.js";
 
 /**
  * 洋葱平台适配器
+ *
+ * 出票流程承载说明（整改说明见 doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）：
+ * - 解锁座位 unlockSeat / 提交取票码 submitTicketCode / 转单 transferOrder：
+ *   由基类通用实现 + platform-config.yangcong 的 unlockParams/submitParams/transferParams
+ *   承载，已逐字核对与原 platManage.js 的 yangcong 分支完全一致，无需任何改动。
+ * - 申请换座 applyChangeSeat：本类不单独实现，走基类默认实现——复刻旧 platManage 对
+ *   "无 applySeatChange 接口平台"的行为（记降级日志 + 推送 + 返回 false）。
  */
 export default class YangcongAdapter extends BasePlatformAdapter {
   /**

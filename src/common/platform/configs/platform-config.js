@@ -13,6 +13,11 @@
  * @property {boolean} features.supportAsyncSubmit - 是否支持异步提交
  * @property {boolean} features.unlockBeforeTicket - 出票前是否需要解锁
  * @property {boolean} features.needConfirmOrder - 是否需要确认接单
+ * @property {Object} [features.unlockRetry] - 解锁失败后的试错重试配置（整改说明见
+ *   doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）。迁移自原
+ *   platManage.js 的 delayConfig，默认 { maxAttempts: 3, delayTime: 3 }（3次/3秒间隔）
+ * @property {number} features.unlockRetry.maxAttempts - 最大重试次数
+ * @property {number} features.unlockRetry.delayTime - 每次重试间隔秒数
  * @property {Object} api - API接口配置
  * @property {string} api.getOrderList - 获取订单列表接口方法名
  * @property {string} api.submitOffer - 提交报价接口方法名
@@ -45,7 +50,8 @@ export const PLATFORM_CONFIGS = {
       isNeedRuleId: true, // 是否需要规则ID
       supportAsyncSubmit: false,
       unlockBeforeTicket: true,
-      needConfirmOrder: true
+      needConfirmOrder: true,
+      unlockRetry: { maxAttempts: 3, delayTime: 3 } // 迁移自platManage.js的delayConfig.lieren
     },
     api: {
       getOrderList: "queryStayOfferList",
@@ -119,6 +125,8 @@ export const PLATFORM_CONFIGS = {
       unlockParams: order => ({
         id: order.id
       }),
+      // 注意：submitParams 已不再生效——HahaAdapter 覆盖了 _buildSubmitTicketParams 钩子
+      // （需要先异步生成/上传取票码图片、构造多座位 info 数组），这里仅作保留参考
       submitParams: (order, qrcode) => {
         // 哈哈平台需要特殊处理，这里先返回基础结构
         // 具体实现在适配器中
@@ -173,17 +181,20 @@ export const PLATFORM_CONFIGS = {
         order_id: order.id,
         tickets: JSON.stringify([
           {
-            num: order.lockseat?.split(" ").length || 1,
+            // 与 platManage.js 原始分支保持一致：不做降级，lockseat 为空时让 .split 报错
+            // 中止提交并走外层 catch（返回 {error}），不能静默把错误座位数据发给平台
+            num: order.lockseat.split(" ").length,
             old_imgs: "",
             old_text_ycode: qrcode.split("|")?.[1] || "",
             text_info: qrcode.split("|")[0]
           }
         ]),
-        seats: JSON.stringify(order.lockseat?.split(" ") || [])
+        seats: JSON.stringify(order.lockseat.split(" "))
       }),
       transferParams: (order, reason) => ({
         order_id: order.id,
-        remark: reason || "渠道无法出票"
+        // 与 platManage.js 原始分支保持一致：固定文案，不采用调用方传入的 reason
+        remark: "渠道无法出票"
       }),
       offerParams: ({ order, price }) => ({
         order_id: order.id,
@@ -206,6 +217,9 @@ export const PLATFORM_CONFIGS = {
       supportAsyncSubmit: false,
       unlockBeforeTicket: true,
       needConfirmOrder: false,
+      // 迁移自 platManage.js 的 delayConfig.mayi=[60,1]：最多60次尝试、每次间隔1秒
+      // （trial 形参顺序为 maxAttempts 在前、delayTime 在后；注意不是60秒×1次）
+      unlockRetry: { maxAttempts: 60, delayTime: 1 },
       // 与旧版 useMayiOffer 一致：旧版注释掉了报价截止时间判断，不做「小于等于1秒则不处理」
       skipOfferEndTimeCheck: true
     },
@@ -318,6 +332,8 @@ export const PLATFORM_CONFIGS = {
       unlockParams: order => ({
         order_sn: order.order_sn
       }),
+      // 注意：submitParams 已不再生效——YinghuasuanAdapter 覆盖了 _buildSubmitTicketParams
+      // 钩子（需要先异步生成/上传取票码图片），这里的 ticket_image 硬编码空格仅作保留参考
       submitParams: (order, qrcode) => ({
         order_sn: order.order_sn,
         ticket_code: qrcode,
@@ -327,7 +343,8 @@ export const PLATFORM_CONFIGS = {
       }),
       transferParams: (order, reason) => ({
         order_sn: order.order_sn,
-        close_cause: reason || "座位被占",
+        // 与旧版 platManage.orderTransferByPlat 一致：硬编码"座位被占"，不使用传入 reason
+        close_cause: "座位被占",
         is_appeal: 2,
         extra_close_cause: "无最优座位"
       }),
@@ -367,6 +384,9 @@ export const PLATFORM_CONFIGS = {
       unlockParams: order => ({
         orderUUID: order.id
       }),
+      // 注意：submitParams 已不再生效——ShoutuAdapter 覆盖了 _buildSubmitTicketParams 钩子
+      // （需要先异步生成/上传取票码图片，且原逻辑的 json 字段还有 realSeat/deleteImageStr/
+      // userUUID/isChangeSeat 这里漏了，仅作保留参考，不要在这里修）
       submitParams: (order, qrcode) => ({
         json: JSON.stringify({
           orderUUID: order.id,
@@ -392,7 +412,8 @@ export const PLATFORM_CONFIGS = {
         operatorId: window.localStorage.getItem("shoutuPlatUserUUID") || "",
         userUUID: window.localStorage.getItem("shoutuPlatUserUUID") || "",
         clientType: 2,
-        reason: reason || ""
+        // 与旧版 platManage.orderTransferByPlat 一致：硬编码空字符串，不使用传入 reason
+        reason: ""
       }),
       // 与旧版 useShoutuOffer 一致：接口字段为 orderUUID(order.id)、userUUID、price
       offerParams: ({ order, price }) => ({
@@ -456,7 +477,9 @@ export const PLATFORM_CONFIGS = {
       }),
       transferParams: (order, reason) => ({
         getOrderId: order.id,
-        note: reason || "优惠库存不足",
+        // 与旧版 platManage.orderTransferByPlat 一致：硬编码"座位被占"（注意不是
+        // "优惠库存不足"——此前 config 的默认值与 mahua 的文案搞混了），不使用传入 reason
+        note: "座位被占",
         reason: ""
       }),
       offerParams: ({ order, price, ruleId, memberPrice, offerRule }) => ({
@@ -522,7 +545,8 @@ export const PLATFORM_CONFIGS = {
       }),
       transferParams: (order, reason) => ({
         getOrderId: order.id,
-        note: reason || "优惠库存不足",
+        // 与旧版 platManage.orderTransferByPlat 一致：硬编码"优惠库存不足"，不使用传入 reason
+        note: "优惠库存不足",
         reason: ""
       }),
       // 与旧版 useMahuaOffer 一致：接口需要 putOrderId、biddingPrice、isDirectGetOrder（由适配器根据 offerRule 计算）
@@ -564,17 +588,28 @@ export const PLATFORM_CONFIGS = {
         orderCode: order.order_number,
         supplierCode: order.supplierCode
       }),
+      // 注意：submitParams 字段本身是对的，但 ShengAdapter 覆盖了
+      // _buildSubmitTicketParams 钩子——提交前需要先等待"接单→发货"最小间隔，
+      // 这个异步等待逻辑无法用同步函数表达，这里仅作保留参考
       submitParams: (order, qrcode) => ({
         orderCode: order.order_number,
         supplierCode: order.supplierCode,
         deliverInfos: JSON.stringify([{ code: qrcode }]),
         success: true
       }),
-      transferParams: (order, reason) => ({
-        orderCode: order.order_number,
-        supplierCode: order.supplierCode,
-        reason: reason || "价格过低无法出票"
-      }),
+      // 与旧版 platManage.orderTransferByPlat 一致：reason 硬编码"价格过低无法出票"
+      // （不使用传入 reason），并附带随机的 cancelReason（r1/r2/r3，三者等权随机）
+      transferParams: (order, reason) => {
+        const reasons = ["r1", "r2", "r3"];
+        const randomIndex = Math.floor(Math.random() * reasons.length);
+        return {
+          orderCode: order.order_number,
+          supplierCode: order.supplierCode,
+          reason: "价格过低无法出票",
+          // r1.价格报错,错误(自动和手动) r2.不支持用券 r3.其他问题
+          cancelReason: reasons[randomIndex]
+        };
+      },
       // 与旧版 useShengOffer 一致：接口 /supplier/setGrabPrice 需要 supplierCode、orderCode、seatInfo
       offerParams: ({ order, price }) => ({
         supplierCode: window.localStorage.getItem("shengPlatToken") || "",

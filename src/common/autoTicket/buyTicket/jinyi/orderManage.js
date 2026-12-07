@@ -11,9 +11,10 @@ import svApi from "@/api/sv-api";
 // 统一日志类
 import Logger from "@/common/logger";
 export default class OrderManage {
-  constructor(order, logger, platManage, isTestOrder) {
+  constructor(order, logger, platManage, isTestOrder, platformAdapter) {
     this.logger = logger; // 日志模块
-    this.platManage = platManage; // 平台管理模块
+    this.platManage = platManage; // 平台管理模块（已废弃，出票流程改走 platformAdapter）
+    this.platformAdapter = platformAdapter; // 平台适配器（提交取票码/转单走适配器）
     this.order = order;
     this.appFlag = order.app_name;
     this.appApi = APP_API_OBJ[order.app_name];
@@ -47,7 +48,10 @@ export default class OrderManage {
       });
       return;
     }
-    return await this.platManage.orderTransferByPlat(errMsg, errInfo);
+    return await this.platformAdapter.transferOrder(this.order, errMsg, {
+      logger: this.logger,
+      errInfo
+    });
   }
 
   // 释放座位(金逸无显式释放接口，用传入的 session(最后登录的号)重新查询该场次座位接口触发释放)
@@ -441,12 +445,11 @@ export default class OrderManage {
   }) {
     try {
       // 10、提交取票码
-      const submitRes = await this.platManage.submitTicketCode({
+      const submitRes = await this.platformAdapter.submitTicketCode(
+        JSON.parse(JSON.stringify(this.order)),
         qrcode,
-        flag,
-        logger,
-        orderInfo: JSON.parse(JSON.stringify(this.order))
-      });
+        { logger, flag }
+      );
       if (!submitRes || submitRes?.error) {
         logger.errorSave("订单提交取票码失败，单个订单直接出票结束");
 

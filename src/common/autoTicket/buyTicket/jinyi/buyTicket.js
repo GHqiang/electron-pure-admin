@@ -75,7 +75,8 @@ class JinyiBuyTicket extends BaseBuyTicket {
       this.order,
       this.logger,
       this.platManage,
-      this.isTestOrder
+      this.isTestOrder,
+      this.platformAdapter
     );
     // cinemaManage 和 cardQuanManage 延迟初始化
   }
@@ -197,10 +198,10 @@ class JinyiBuyTicket extends BaseBuyTicket {
           ) {
             this._hasAppliedChangeSeat = true;
             this.logger.infoSave("获取目标座位失败，订单走申请换座逻辑");
-            const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-              ...item,
-              logger: this.logger
-            });
+            const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+              this.order,
+              { logger: this.logger }
+            );
             if (isApplyChangeSeat === true) {
               return {
                 transferParams: { transfer_fee: 0 },
@@ -351,10 +352,10 @@ class JinyiBuyTicket extends BaseBuyTicket {
         ) {
           // 走申请座位逻辑
           this._hasAppliedChangeSeat = true;
-          const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-            ...item,
-            logger: this.logger
-          });
+          const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+            this.order,
+            { logger: this.logger }
+          );
           if (isApplyChangeSeat === true) {
             return {
               transferParams: {

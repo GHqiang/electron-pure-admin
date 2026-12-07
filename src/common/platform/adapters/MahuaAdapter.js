@@ -3,11 +3,35 @@
 
 import BasePlatformAdapter from "../../core/BasePlatformAdapter.js";
 import mahuaApi from "@/api/mahua-api.js";
-import { subDecimal, addDecimal, mulDecimal } from "@/utils/utils.js";
+import {
+  subDecimal,
+  addDecimal,
+  mulDecimal,
+  mockDelay,
+  generateTicketImage,
+  uploadBlobImage,
+  sendWxPusherMessage
+} from "@/utils/utils.js";
 import { getPlatFeeRate } from "../../autoTicket/buyTicket/common/offerHelper.js";
 
 /**
  * 麻花平台适配器
+ *
+ * 出票流程承载说明（整改说明见 doc/changes/2026-12-01-出票流程接入平台适配器整改说明设计文档.md）：
+ * - 确认接单 confirmOrder/doConfirmOrder：**本类重写 doConfirmOrder**。原 platManage.js
+ *   的 startDeliver() 方法里 mahua 分支（调用 confirmOrder API，参数 { orderId }）
+ *   真正生效，之前占位版本是迁移前的遗留说法。
+ * - 解锁座位 unlockSeat：**本类重写**。原 unlockSeat 方法体内对 mahua 的特殊语义是
+ *   "根本不调用解锁 API"——若 order.lockseat 为空，调用 queryOrderInfo 补齐座位信息并
+ *   写回 order.lockseat，然后**始终**返回"麻花订单无需解锁"。这个语义不能只靠
+ *   features.unlockBeforeTicket:false 表达（那样会跳过查询补齐座位信息这一步，导致
+ *   lockseat 永远拿不到真实座位），必须重写本方法；此判断位于原 unlockSeat 方法体内，
+ *   重试时会重新执行。原路由层（unlockSeatByPlat）确认接单后还有 1 秒延迟——只在
+ *   首次确认接单后执行一次、不随解锁重试重复，已改放到 doConfirmOrder 末尾
+ *   （与 haha/sheng/shoutu 同理，不在 unlockSeat 内重复）。
+ * - 提交取票码 submitTicketCode：覆盖 _buildSubmitTicketParams 钩子（需要先生成/上传
+ *   取票码图片，上传失败即中止；原 config 的 submitParams 里 url 硬编码为空字符串，
+ *   完全遗漏了图片上传环节）。
  */
 export default class MahuaAdapter extends BasePlatformAdapter {
   /**
@@ -139,12 +163,109 @@ export default class MahuaAdapter extends BasePlatformAdapter {
 
   /**
    * 确认接单（麻花平台需要确认接单）
+   * 迁移自 platManage.js 的 startDeliver() 方法里 mahua 分支。
    * @param {Object} _order - 订单信息
+   * @param {Object} [options] - 可选，{ logger?: Logger }
    * @returns {Promise<Object>} 接单结果
    */
-  async doConfirmOrder(_order) {
-    // 麻花平台需要确认接单，但旧实现中没有相关逻辑
-    // 如果需要实现，可以在这里添加
-    return { msg: "确认接单功能待实现" };
+  async doConfirmOrder(_order, options = {}) {
+    const log = this._getLogger(options);
+    console.warn("麻花准备接单", { orderId: _order?.id });
+    let res;
+    try {
+      const params = { orderId: _order?.id };
+      log.infoSave("确认接单参数", { params });
+      res = await this.api.confirmOrder(params);
+      log.infoSave("确认接单返回", res);
+    } catch (error) {
+      log.errorSave("确认接单异常", { error });
+    }
+    // 对齐旧实现：startDeliver 内部吞异常，路由层无论接单成败都会延时 1 秒再解锁
+    await mockDelay(1);
+    return res;
+  }
+
+  /**
+   * 解锁座位（覆盖基类 unlockSeat）
+   * 迁移自 platManage.js 的 unlockSeat() 方法体内对 mahua 的特殊语义：根本不调用解锁
+   * API；若 order.lockseat 为空，查询 queryOrderInfo 补齐座位信息并写回
+   * order.lockseat，然后始终返回"麻花订单无需解锁"。
+   * @param {Object} order - 订单信息
+   * @param {number} [retryCount] - 未使用（本平台不走基类重试逻辑）
+   * @param {Object} [options] - 可选，{ logger?: Logger }
+   * @returns {Promise<Object>} 固定返回 { msg: "麻花订单无需解锁" }
+   */
+  async unlockSeat(order, retryCount = null, options = {}) {
+    const log = this._getLogger(options);
+    if (retryCount === null) {
+      retryCount = this.config.features.unlockRetry?.maxAttempts ?? 3;
+    }
+    try {
+      if (!order?.lockseat) {
+        const res = await this.api.queryOrderInfo({ getOrderId: order?.id });
+        const buySeats = res?.rtnData?.buySeats;
+        log.infoSave("麻花接单后获取座位信息返回", res);
+        if (order) {
+          order.lockseat = buySeats?.split(",").join(" ");
+        }
+      }
+      return { msg: "麻花订单无需解锁" };
+    } catch (error) {
+      // 对齐旧行为：queryOrderInfo 异常在原内层 unlockSeat 的 try 内，会进 trial 重试、
+      // 耗尽返回 undefined 走转单；委托基类统一处理
+      return this.handleUnlockError(error, order, retryCount, options);
+    }
+  }
+
+  /**
+   * 构造提交取票码的请求参数（覆盖基类钩子 _buildSubmitTicketParams）
+   * 迁移自 platManage.js 的 submitTicketCode() 方法里 mahua 分支：先生成取票码图片并
+   * 上传，上传失败即中止（与蚂蚁一致）。
+   * @param {Object} order - 订单信息
+   * @param {string} qrcode - 取票码
+   * @param {Object} [options] - 可选，{ logger?: Logger }
+   * @returns {Promise<{params?: Object, result?: Object}>}
+   */
+  async _buildSubmitTicketParams(order, qrcode, options = {}) {
+    const log = this._getLogger(options);
+    const blob = await generateTicketImage({ ...order, qrcode });
+    const fileUrl = await uploadBlobImage({
+      blob,
+      url: "https://openapi.quanma51.com/api/user-server/user/common/img/uploadAndIdentify",
+      params: {},
+      plat_name: "mahua",
+      logger: log
+    });
+    if (!fileUrl) {
+      log.infoSave("麻花获取取票码图片失败,需手动上传");
+      sendWxPusherMessage({
+        orderInfo: order,
+        transferTip: "麻花获取取票码图片失败,需手动上传",
+        failReason: "麻花获取取票码图片失败,需手动上传"
+      });
+      return {
+        result: { code: 1, msg: "麻花获取取票码图片失败,需手动上传" }
+      };
+    }
+    // 与 platManage 原始分支一致：lockseat 不做降级，为空时让 .split 抛错走外层 catch
+    const seats = order.lockseat.split(" ");
+    return {
+      params: {
+        getOrderId: order.id,
+        imgInfo: [
+          {
+            url: fileUrl,
+            info: qrcode,
+            code: qrcode.split("|")?.[1] || "",
+            ticketPassword: "",
+            getTicketType: 0,
+            maySeats: seats.map(item => ({ show: true, maySeats: item })),
+            realmaySeats: seats.map(item => ({ show: true, maySeats: item })),
+            seats,
+            entryType: 0
+          }
+        ]
+      }
+    };
   }
 }

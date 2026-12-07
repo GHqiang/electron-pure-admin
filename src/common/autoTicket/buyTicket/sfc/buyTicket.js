@@ -91,7 +91,8 @@ class SfcBuyTicket extends BaseBuyTicket {
       this.platManage,
       this.isTestOrder,
       getCurrentParams,
-      this.seatManage
+      this.seatManage,
+      this.platformAdapter
     );
     this.cardQuanManage = new SfcCardQuanManage(
       this.order,
@@ -300,10 +301,10 @@ class SfcBuyTicket extends BaseBuyTicket {
           ) {
             this._hasAppliedChangeSeat = true;
             this.logger.infoSave("获取目标座位失败，订单走申请换座逻辑");
-            const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-              ...item,
-              logger: this.logger
-            });
+            const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+              this.order,
+              { logger: this.logger }
+            );
             if (isApplyChangeSeat === true) {
               return {
                 transferParams: { transfer_fee: 0 },
@@ -397,10 +398,10 @@ class SfcBuyTicket extends BaseBuyTicket {
           ) {
             // 走申请座位逻辑
             this._hasAppliedChangeSeat = true;
-            const isApplyChangeSeat = await this.platManage.applyChangeSeat({
-              ...item,
-              logger: this.logger
-            });
+            const isApplyChangeSeat = await this.platformAdapter.applyChangeSeat(
+              this.order,
+              { logger: this.logger }
+            );
             if (isApplyChangeSeat === true) {
               return {
                 transferParams: {
