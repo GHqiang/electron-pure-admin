@@ -30,6 +30,9 @@ start()
       拉单循环与调度器是并行的两条独立链路，不是严格串行的 while 循环。拉单侧用 setInterval 风格的
       定时 tick（间隔取 getFetchInterval()，通常2-5s）+ isFetching 防重入标志；调度器侧持续运行，
       不等待拉单。以下仍保留原 handleNewOrder 之后的处理描述（这部分不变）：
+        ├ _collectQuoteableOrders(stayList) 统一过滤（10 个平台队列共用）：
+        │   ├ 影院未识别 / 系列禁用 / 无可用登录 — 丢弃并写证据（err_type 17-19）
+        │   └ 全局影片屏蔽（blockedFilm，localStorage 本机生效）— reason=blocked_film、err_type=20，不入队
         └ handleNewOrder(item) 逐个处理新单：
             ├ minOfferQueueEndTime 过滤  — 距截止 <3s 不入队
             ├ handledOrders Map 去重    — 容量 handledOrdersCapacity(500)
@@ -46,6 +49,7 @@ startProcessingQueue()  # 调度器
         orderHandle(next).finally(() => { count--; tryStartOne() })  # 执行完后递归唤醒
 
 orderHandle(order)  # 单订单报价执行
+  ├ 影片全局屏蔽即时检查 — 出队执行时再校验一次（覆盖"已入队后才被屏蔽"），命中则补记丢弃证据（force）并直接跳过，不调用平台
   ├ offerHandleTimeout 超时保护（Promise.race，默认30s，麻花平台特例120s）。**已核实修正**：竟态问题已修复——通过 `timeoutFlag`（`{value, timeoutAt}`）对象传入 `singleOffer`，超时定时器触发后设置 `timeoutFlag.value=true`；`singleOffer` 在 `getEndOfferPrice()` 完成后主动检查该 flag，若已超时则直接返回"报价处理超时，已跳过提交"、**不再继续走 submitOffer**，不会产生竟态脏数据
   ├ minOfferHandleEndTime 截止检查 — 距截止<3s不报价（**已核实：蚂蚁平台并非例外**，`platform-config.js`里`mayi.features.skipOfferEndTimeCheck:true`字面像是跳过，但`MayiOfferQueue`显式覆盖`_shouldSkipOfferEndTimeCheck()`恒返回false，实际对蚂蚁也执行此项检查，该配置字段已是死代码，详见`platforms/mayi.md`）
   ├ fixedOfferToPlatList 检查 — 猎人平台若已走机器报价则跳过（仅限配置的平台）
@@ -72,6 +76,8 @@ orderHandle(order)  # 单订单报价执行
 ### 2.4 失败分类
 
 报价失败原因分类机制见 `doc/changes/` 下多篇"报价失败原因分类"相关变更（如 `2026-06-04-报价失败原因分类.md`、`2026-10-21-报价失败分类缺口修复.md`）——此处只记现状结论，具体分类枚举值待后续补充校订。
+
+「入队前丢弃」类（不参与真实报价失败统计，报表按 `err_type >= 16` 排除）目前为：16=距报价截止不足、17=无可用登录、18=系列或影院被禁用、19=影院未识别、20=影片被全局屏蔽（2026-12-07 新增，见 `doc/changes/2026-12-07-影片全局屏蔽补强.md`）。
 
 ## 3. 出票（Ticket）现状
 
@@ -129,3 +135,4 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
 - （打底完成后，后续按规则持续追加/替换）
+- `2026-12-07-影片全局屏蔽补强.md` — 屏蔽匹配口径改为影片通用匹配（nameSpecialHandle/名称映射/版本后缀）、已入队订单即时生效、独立 err_type=20

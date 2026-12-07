@@ -79,7 +79,7 @@
         <el-input
           v-model="blockFilmInput"
           style="max-width: 360px; margin-right: 15px"
-          placeholder="输入完整影片名，回车或点添加"
+          placeholder="输入影片名（支持别名/版本后缀），回车或点添加"
           clearable
           @keyup.enter="addBlockedFilm"
         >
@@ -88,7 +88,7 @@
             <el-button text @click="addBlockedFilm">添加</el-button>
           </template>
         </el-input>
-        <span class="red">命中后所有规则、所有状态都不报价</span>
+        <span class="red">命中后所有规则、所有状态都不报价（仅本机生效）</span>
       </div>
       <div v-if="blockedFilms.length" class="flex-yc m-t-10 rc-block-film-list">
         <el-tag

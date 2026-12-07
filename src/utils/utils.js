@@ -3758,6 +3758,8 @@ export {
   parseNumericRule, // 辰星3.0C特殊规则名称解析，是数字则返回数字
   isSpecialMemberActivity, // 辰星3.0C特殊会员类活动档位判定
   getMovieInfoFromFilmName, // 根据影片名获取电影信息
+  nameSpecialHandle, // 名称特殊处理（只保留英文/数字/中文并转小写），影片匹配统一口径
+  getNameSpecialMatch, // 名称映射匹配（name_match 表），影片匹配统一口径
   requestViaMain, // 渲染进程通知主线程进行请求
   removeParenthesesContent, // 移除括号及括号内的内容
   dynamicPrice, // 动态调价处理

@@ -33,6 +33,14 @@ import { checkFilmBlocked } from "@/utils/blockedFilm.js";
 const dictStore = dictTable();
 const tokens = platTokens();
 
+// 入队前丢弃原因 → offer_record_fail.err_type（对应 OFFER_FAIL_TYPE 16-20）
+const OFFER_DISCARD_ERR_TYPE = {
+  not_login: 17,
+  disabled_series: 18,
+  unknown_cinema: 19,
+  blocked_film: 20
+};
+
 // 同角色登录列表刷新：所有白名单队列共用，避免 11 个队列各刷一次
 let lastLoginInfoRefreshAt = 0;
 let loginInfoRefreshPromise = null;
@@ -929,6 +937,37 @@ export default class BaseOfferQueue {
     try {
       if (this.isRunning || this.isTestOrder) {
         logger.init(order);
+        // 紧急屏蔽即时生效：订单可能在被屏蔽前已经入队，出队执行时再判一次；
+        // 命中则补记丢弃证据并直接跳过，不再调用平台报价。
+        const blockedFilmName = order.film_name ?? order.movie_name ?? "";
+        const filmBlock = checkFilmBlocked(blockedFilmName);
+        if (filmBlock.blocked) {
+          logger.warnSave(
+            `影片已被全局屏蔽，跳过报价（${blockedFilmName}，命中「${filmBlock.matched}」）`
+          );
+          const blockDetail = {
+            source: "blockedFilm",
+            film_name: blockedFilmName,
+            matched: filmBlock.matched
+          };
+          this._recordDiscard(order, {
+            reason: "blocked_film",
+            errType: OFFER_DISCARD_ERR_TYPE.blocked_film,
+            errMsg: this._buildDiscardMessage(
+              {
+                reason: "blocked_film",
+                app_name: order.app_name || order.appName || "",
+                detail: blockDetail
+              },
+              order
+            ),
+            detail: blockDetail,
+            appName: order.app_name || order.appName || "",
+            force: true
+          });
+          logger.logUpload();
+          return;
+        }
         const orderHandleStartAt = Date.now();
         let offerResult;
         const minOfferHandleEndTime = dictStore.dictInfo.minOfferHandleEndTime;
@@ -1605,7 +1644,7 @@ export default class BaseOfferQueue {
         filtered++;
         this._recordDiscard(order, {
           reason: detail.reason,
-          errType: 17,
+          errType: OFFER_DISCARD_ERR_TYPE[detail.reason] ?? 17,
           errMsg: this._buildDiscardMessage(detail, order),
           detail: detail.detail,
           appName: detail.app_name
@@ -1687,16 +1726,22 @@ export default class BaseOfferQueue {
   /**
    * 记录「入队前丢弃」：A 页面记录 + B L2 明细（同一单只记一次）
    * @param {Object} item - 订单
-   * @param {Object} opts - { reason, errType, errMsg, detail, appName }
+   * @param {Object} opts - { reason, errType, errMsg, detail, appName, force }
+   *   force=true 绕过"已入队/已处理"拦截：用于订单已入队后才被全局屏蔽、在
+   *   orderHandle 里补记丢弃证据的场景（否则 handledOrders 命中原样跳过）
    */
-  _recordDiscard(item, { reason, errType, errMsg, detail = {}, appName } = {}) {
+  _recordDiscard(
+    item,
+    { reason, errType, errMsg, detail = {}, appName, force = false } = {}
+  ) {
     const orderNumber = item?.order_number;
     if (!orderNumber || this.isTestOrder) return;
     const key = `${this.platName}_${orderNumber}`;
-    // 已入队/已处理过的单不再补丢弃记录（重复投递分支不记录）
+    // 已入队/已处理过的单不再补丢弃记录（重复投递分支不记录）；force 场景除外
     if (
-      this.handledOrders.has(key) ||
-      this.queue.some(order => order.order_number === orderNumber)
+      !force &&
+      (this.handledOrders.has(key) ||
+        this.queue.some(order => order.order_number === orderNumber))
     ) {
       return;
     }
