@@ -41,6 +41,14 @@ const OFFER_DISCARD_ERR_TYPE = {
   blocked_film: 20
 };
 
+// 字典缺失时的兜底值：必须与生产配置一致。
+// 历史问题（known-issues A4）：并发兜底写 2、超时兜底写 15000，而生产是 1 / 30000，
+// 字典读取失败时并发会悄悄翻倍、超时减半，且没有任何提示。
+const DICT_FALLBACK = {
+  offerConcurrencyPerSeries: 1,
+  offerHandleTimeout: 30 * 1000
+};
+
 // 同角色登录列表刷新：所有白名单队列共用，避免 11 个队列各刷一次
 let lastLoginInfoRefreshAt = 0;
 let loginInfoRefreshPromise = null;
@@ -374,11 +382,71 @@ export default class BaseOfferQueue {
   }
 
   /**
+   * 字典项缺失时告警（同一实例同一 key 只告警一次，避免每单刷屏）
+   * 走"队列级日志"通道（order_number 为空，与「报价队列-拉单摘要」同一写法）：
+   * 适配器自带 logger 的 logList 只用于 countFetchFailLogs 判定，并不会被上传，
+   * 写进去在生产里等同于不可见，起不到告警作用。
+   * @param {string} key - 字典项名
+   * @param {number} fallback - 实际生效的兜底值
+   */
+  _warnDictFallbackOnce(key, fallback) {
+    if (!this._dictFallbackWarned) this._dictFallbackWarned = new Set();
+    if (this._dictFallbackWarned.has(key)) return;
+    this._dictFallbackWarned.add(key);
+    const message = `字典项 ${key} 缺失，已使用兜底值 ${fallback}（请检查 sys_dict，兜底值与生产配置不一致会影响并发/超时）`;
+    console.error(`[${this.platName}] ${message}`);
+    logUpload(
+      { plat_name: this.platName, app_name: "", order_number: "", type: 1 },
+      [
+        {
+          opera_time: getCurrentTime(),
+          des: message,
+          level: "error",
+          info: { plat_name: this.platName, key, fallback }
+        }
+      ]
+    ).catch(() => {});
+  }
+
+  /**
    * 获取每系列并发数上限
    * @returns {Promise<number>}
    */
   getOfferConcurrencyPerSeries() {
-    return dictStore.dictInfo.offerConcurrencyPerSeries || 2; // 默认每系列限2个订单并发报价
+    const configured = dictStore.dictInfo.offerConcurrencyPerSeries;
+    if (!configured) {
+      this._warnDictFallbackOnce(
+        "offerConcurrencyPerSeries",
+        DICT_FALLBACK.offerConcurrencyPerSeries
+      );
+      return DICT_FALLBACK.offerConcurrencyPerSeries;
+    }
+    return configured;
+  }
+
+  /**
+   * 解析字典里的 JSON map（按原始字符串缓存，字典不变则不重复解析）
+   * 调度扫描是按订单调用的，此前每个订单每次扫描都要 JSON.parse 一遍大连锁配置，
+   * 队列积压越大无效开销越大（known-issues A2 的附带优化）
+   * @param {string} key - 字典项名（仅用于缓存分区/告警）
+   * @param {string|Object} raw - 字典原始值
+   * @returns {Object|null} 解析失败返回 null
+   */
+  _parseDictJsonMap(key, raw) {
+    if (!this._dictJsonMapCache) this._dictJsonMapCache = new Map();
+    const cache = this._dictJsonMapCache;
+    const cached = cache.get(key);
+    if (cached && cached.raw === raw) return cached.parsed;
+    let parsed = null;
+    try {
+      const value = typeof raw === "string" ? JSON.parse(raw) : raw;
+      parsed = value && typeof value === "object" ? value : null;
+    } catch (e) {
+      console.warn(`解析 ${key} 失败，使用全局默认值`, e);
+      parsed = null;
+    }
+    cache.set(key, { raw, parsed });
+    return parsed;
   }
 
   /**
@@ -390,24 +458,31 @@ export default class BaseOfferQueue {
    * @returns {number}
    */
   _getSeriesConcurrencyLimit(sk) {
-    const baseLimit =
+    let baseLimit =
       this._offerConcurrencyPerSeries ??
-      dictStore.dictInfo.offerConcurrencyPerSeries ??
-      2;
+      dictStore.dictInfo.offerConcurrencyPerSeries;
+    if (baseLimit === undefined || baseLimit === null) {
+      baseLimit = DICT_FALLBACK.offerConcurrencyPerSeries;
+      this._warnDictFallbackOnce(
+        "offerConcurrencyPerSeries",
+        DICT_FALLBACK.offerConcurrencyPerSeries
+      );
+    }
 
     // 解析大连锁专属并发配置
     const bigChainConfig = dictStore.dictInfo.bigChainSeriesConcurrency;
     if (bigChainConfig) {
-      try {
-        const configMap =
-          typeof bigChainConfig === "string"
-            ? JSON.parse(bigChainConfig)
-            : bigChainConfig;
-        if (sk && configMap[sk] && typeof configMap[sk] === "number") {
-          return configMap[sk];
-        }
-      } catch (e) {
-        console.warn("解析 bigChainSeriesConcurrency 失败，使用全局默认值", e);
+      const configMap = this._parseDictJsonMap(
+        "bigChainSeriesConcurrency",
+        bigChainConfig
+      );
+      if (
+        configMap &&
+        sk &&
+        configMap[sk] &&
+        typeof configMap[sk] === "number"
+      ) {
+        return configMap[sk];
       }
     }
 
@@ -432,26 +507,31 @@ export default class BaseOfferQueue {
     // ② 系列级字典覆盖：解析 bigChainSeriesTimeout JSON map，如 {"wanda":60000}
     const bigChainTimeoutConfig = dictStore.dictInfo.bigChainSeriesTimeout;
     if (bigChainTimeoutConfig) {
-      try {
-        const configMap =
-          typeof bigChainTimeoutConfig === "string"
-            ? JSON.parse(bigChainTimeoutConfig)
-            : bigChainTimeoutConfig;
-        if (
-          sk &&
-          configMap[sk] != null &&
-          typeof configMap[sk] === "number" &&
-          configMap[sk] > 0
-        ) {
-          return configMap[sk];
-        }
-      } catch (e) {
-        console.warn("解析 bigChainSeriesTimeout 失败，使用全局默认值", e);
+      const configMap = this._parseDictJsonMap(
+        "bigChainSeriesTimeout",
+        bigChainTimeoutConfig
+      );
+      if (
+        configMap &&
+        sk &&
+        configMap[sk] != null &&
+        typeof configMap[sk] === "number" &&
+        configMap[sk] > 0
+      ) {
+        return configMap[sk];
       }
     }
 
-    // ③ 全局字典 offerHandleTimeout，兜底默认 15 秒
-    return dictStore.dictInfo.offerHandleTimeout || 15 * 1000;
+    // ③ 全局字典 offerHandleTimeout，兜底 30 秒（与生产配置一致）
+    const configured = dictStore.dictInfo.offerHandleTimeout;
+    if (!configured) {
+      this._warnDictFallbackOnce(
+        "offerHandleTimeout",
+        DICT_FALLBACK.offerHandleTimeout
+      );
+      return DICT_FALLBACK.offerHandleTimeout;
+    }
+    return configured;
   }
 
   /**
@@ -497,17 +577,13 @@ export default class BaseOfferQueue {
    * @returns {boolean}
    */
   _isBigChainSeries(sk) {
-    try {
-      const bigChainConfig = dictStore.dictInfo.bigChainSeriesConcurrency;
-      if (!bigChainConfig) return false;
-      const configMap =
-        typeof bigChainConfig === "string"
-          ? JSON.parse(bigChainConfig)
-          : bigChainConfig;
-      return sk && typeof configMap[sk] === "number";
-    } catch {
-      return false;
-    }
+    const bigChainConfig = dictStore.dictInfo.bigChainSeriesConcurrency;
+    if (!bigChainConfig) return false;
+    const configMap = this._parseDictJsonMap(
+      "bigChainSeriesConcurrency",
+      bigChainConfig
+    );
+    return Boolean(configMap && sk && typeof configMap[sk] === "number");
   }
 
   /**
@@ -809,6 +885,8 @@ export default class BaseOfferQueue {
     const now = Date.now();
     const skipCheck = this._shouldSkipOfferEndTimeCheck();
     let removedExpired = 0;
+    // 本轮扫描内已达并发上限的系列（同系列后续订单无需再算上限）
+    const blockedSeries = new Set();
     for (let i = 0; i < this.queue.length; i++) {
       const order = this.queue[i];
       // 与其他检查点一致：offer_end_time 为空（异常情况）时不做过期判断
@@ -831,8 +909,14 @@ export default class BaseOfferQueue {
         continue;
       }
       const sk = this.getSeriesKey(order);
+      // 方案C（known-issues A2）：本轮扫描内已判定达并发上限的系列直接跳过，
+      // 不再为同系列的每个订单重复计算并发上限（该计算含字典 JSON 解析）
+      if (blockedSeries.has(sk)) continue;
       const seriesLimit = this._getSeriesConcurrencyLimit(sk);
-      if ((this.runningCountBySeries.get(sk) || 0) >= seriesLimit) continue;
+      if ((this.runningCountBySeries.get(sk) || 0) >= seriesLimit) {
+        blockedSeries.add(sk);
+        continue;
+      }
       if (removedExpired > 0) {
         console.warn(
           `本轮调度主动移除 ${removedExpired} 个过期订单，platName=${this.platName}`

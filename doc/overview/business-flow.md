@@ -70,7 +70,7 @@ orderHandle(order)  # 单订单报价执行
 ### 2.3 已知瓶颈（详见 architecture.md 技术债表，摘要）
 
 - ~~拉单与调度严格串行，调度器空转~~ **【已核实修正，2026-11-30】此问题已不存在**：当前 `start()` 直接走 `_startFetchLoop()`，拉单与调度是并行的两条独立链路（详见本文档 2.1 节），不再是严格串行的 `await fetchDelay → await fetchOrders`。原方案A的"拉单与调度解耦"已经落地
-- **【已核实，2026-11-30】`findNextOrderToRun` 确认仍是 O(n) 全队列扫描**：源码 `for (let i = 0; i < this.queue.length; i++)` 从头线性扫描，原设计文档的瓶颈判断依然成立，未被优化，大连锁订单积压时性能下降问题仍然存在。
+- **【已核实，2026-11-30】`findNextOrderToRun` 确认仍是线性遍历**：源码 `for (let i = 0; i < this.queue.length; i++)` 从头扫描。**【2026-12-08 已按方案C 优化】**：单次扫描内用 `blockedSeries` 记录已达并发上限的系列、同系列后续订单直接跳过；`bigChainSeriesConcurrency` / `bigChainSeriesTimeout` 的 JSON 解析改为按字典原始字符串缓存，不再"每订单每扫描解析一次"。剩余现状：仍是线性遍历，但每次循环成本已降为"取系列键 + Set 查找"；万级积压时才有明显开销（详见 `known-issues.md` A2）。
 - **【已核实修正，2026-11-30】"不会触发批量调度"的判断已过时，实际已优化**：调度器核心循环已从旧设计的 `tryStartOne`（单次只派一单后退出，等 `finally` 回调唤醒下一次）升级为 `_dispatchBatch()`——用 `while (this.isRunning)` 持续循环调用 `findNextOrderToRun()`，直到队列中再无可执行订单才退出，即一次调度即可批量派出所有当前畅通的订单。`handleNewOrder` 的"立即派出当前一单"（路径①）和调度器的 `_dispatchBatch()` 批量派单是并存的两条路径，并非只有前者、没有后者。
 
 ### 2.4 失败分类
@@ -135,4 +135,5 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
 - （打底完成后，后续按规则持续追加/替换）
+- `2026-12-08-技术债批量修复-C8-A4-A2-P1.md` — 金逸重试白名单真正生效（含重试不换号/不重复拼域名）、字典兜底值对齐生产并告警、调度扫描方案C、影划算确认接单重试与查询失败区分
 - `2026-12-07-影片全局屏蔽补强.md` — 屏蔽匹配口径改为影片通用匹配（nameSpecialHandle/名称映射/版本后缀）、已入队订单即时生效、独立 err_type=20

@@ -16,6 +16,10 @@ import { GET_APP_INFO } from "@/common/constant.js";
 
 const tokens = platTokens();
 
+// 确认接单重试：单次失败即永久丢单代价太高（失败是静默的），与猎人确认接单重试节奏一致
+const CONFIRM_MAX_RETRIES = 3;
+const CONFIRM_RETRY_DELAY_SEC = 0.5;
+
 /**
  * 影划算平台订单获取
  */
@@ -171,6 +175,36 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
   }
 
   /**
+   * 确认接单（带重试）
+   * 接口抛异常或返回 error 时都重试，最多 CONFIRM_MAX_RETRIES 次；
+   * 全部失败返回最后一次结果（由调用方记"确认接单异常"日志），不抛错
+   * @param {string} inId - 平台待确认订单 id
+   * @returns {Promise<Object|undefined>} 接单结果
+   */
+  async confirmOrderWithRetry(inId) {
+    let lastRes;
+    for (let attempt = 1; attempt <= CONFIRM_MAX_RETRIES; attempt++) {
+      try {
+        const res = await this.platformAdapter.confirmOrder({ in_id: inId });
+        lastRes = res;
+        if (!res?.error) return res;
+      } catch (error) {
+        lastRes = { error: error?.message || String(error) };
+      }
+      if (attempt < CONFIRM_MAX_RETRIES) {
+        // 只走 console：fetcher 级 logger 的 logList 用于 countFetchFailLogs 判定，
+        // 且最终失败已由调用方 logUpload 上报，中间重试不宜再往该缓冲里写
+        console.warn(
+          `影划算确认接单第${attempt}次失败，准备重试（共${CONFIRM_MAX_RETRIES}次）`,
+          { in_id: inId, error: lastRes?.error }
+        );
+        await mockDelay(CONFIRM_RETRY_DELAY_SEC);
+      }
+    }
+    return lastRes;
+  }
+
+  /**
    * 获取待确认订单并接单
    * @returns {Promise<void>}
    */
@@ -187,7 +221,17 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
       if (!list?.length) return;
 
       // 获取报价记录
+      // 注意：查询失败（null）与"查询成功但无记录"（[]）必须区分——
+      // 以前失败也返回 []，会让下面按 order_id 的匹配把整轮待确认订单全部过滤掉，
+      // 表现为"静默不接单"，且没有任何可定位的信号（known-issues P1）
       const offerList = await this.getOfferList();
+      if (offerList === null) {
+        this.logger.errorSave(
+          "影划算报价记录获取失败，本轮跳过确认接单（待确认订单保留，下一轮重试）",
+          { pending_count: list.length }
+        );
+        return;
+      }
 
       // 匹配报价记录
       list = list.filter(item =>
@@ -197,9 +241,7 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
       // 确认接单
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
-        const res = await this.platformAdapter.confirmOrder({
-          in_id: item.in_id
-        });
+        const res = await this.confirmOrderWithRetry(item.in_id);
 
         if (!res?.error) {
           const offerRecord = offerList.find(
@@ -274,7 +316,7 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
 
   /**
    * 获取报价记录
-   * @returns {Promise<Array>} 报价记录列表
+   * @returns {Promise<Array|null>} 报价记录列表；查询失败返回 null（区别于"成功但为空"的 []）
    */
   async getOfferList() {
     try {
@@ -291,7 +333,7 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
     } catch (error) {
       console.error("获取影划算历史报价记录异常", error);
       this.logger.errorSave("获取影划算历史报价记录异常", { error });
-      return [];
+      return null;
     }
   }
 

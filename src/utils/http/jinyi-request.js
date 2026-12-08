@@ -11,6 +11,13 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { handleNetworkRetry } from "./retry-helper";
+// 重试白名单比对对象是"替换占位符之前"的原始模板，由 retry-helper 通过
+// config.__originUrl 取用（否则金逸接口永远匹配不上、不会重试）
+import {
+  JINYI_RETRY_WHITELIST as retryWhitelist,
+  buildJinyiRequestUrl,
+  resolveJinyiSessionToken
+} from "./jinyiUrl.js";
 
 /**
  * 判断是否是网络错误
@@ -39,23 +46,6 @@ const isTimeoutError = error => {
 
 /** 是否跳过全局错误提示（如报价换座锁座失败） */
 const shouldShowErrorMessage = config => !config?.silentError;
-
-// 允许重试的接口白名单（查询类接口）
-const retryWhitelist = [
-  "/ticket/channelCode/citys/", // 金逸接口（查询类）
-  "/ticket/channelCode/cinema/cinema_id/movies",
-  "/ticket/channelCode/cinema/cinema_id/shows/",
-  "/ticket/channelCode/cinema/cinema_id/hall/info/",
-  "/ticket/channelCode/cinema/cinema_id/hall/saleable/",
-  "/ticket/channelCode/cinema/cinema_id/order/info",
-  "/ticket/channelCode/user/orders/",
-  "/ticket/channelCode/cinema/cinema_id/user/info/",
-  "/ticket/channelCode/cinema/cinema_id/order/vcc/usable/count",
-  "/ticket/channelCode/cinema/cinema_id/vistax/voucher/list",
-  // 金逸用户券包券列表（查询类）。注意：白名单按替换 channelCode/cinema_id 后的
-  // 最终 URL 比对，故此处用替换后仍存在的路径片段
-  "/user/voucher/list/"
-];
 
 const createAxios = ({ app_name, timeout = 20 }) => {
   // 创建axios实例
@@ -97,6 +87,17 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           (config.method == "post" ? config.data : config.params)?.session_id ||
           "";
 
+        // 重试时 params 里的 cinema_id 已在首轮被删除，必须复用首轮解析结果，
+        // 否则占位符会被替换成空串、重试请求打到错误地址
+        if (config.__resolvedChannelCode !== undefined) {
+          channelCode = config.__resolvedChannelCode;
+        }
+        if (config.__resolvedCinemaId !== undefined) {
+          cinema_id = config.__resolvedCinemaId;
+        }
+        config.__resolvedChannelCode = channelCode;
+        config.__resolvedCinemaId = cinema_id;
+
         if (session_id) {
           if (config.method == "post" && config.data?.session_id) {
             delete config.data.session_id;
@@ -112,6 +113,16 @@ const createAxios = ({ app_name, timeout = 20 }) => {
             currentPhone = sessionInfo.mobile;
           }
         }
+        // 重试时 params 里的 session_id 已在首轮被删除，必须复用首轮解析出的 token，
+        // 否则会回退到"登录列表第一个号"，等于悄悄换号去解锁/算价
+        token = resolveJinyiSessionToken({
+          sessionIdFromParams: session_id,
+          savedToken: config.__session_id,
+          fallbackToken: token
+        });
+        if (!session_id && config.__phone) {
+          currentPhone = config.__phone;
+        }
         // 保存手机号到 config 中，供响应拦截器使用
         config.__phone = currentPhone;
         config.__session_id = token;
@@ -125,11 +136,17 @@ const createAxios = ({ app_name, timeout = 20 }) => {
             delete config.params.cinema_id;
           }
         }
-        config.url =
-          (IS_DEV ? "" : "https://ct.womovie.cn") +
-          config.url
-            .replace("channelCode", channelCode)
-            .replace("cinema_id", cinema_id);
+        // 始终用"原始模板 + 已解析参数"重建 URL：
+        // ① 首轮记录 __originUrl，供重试白名单比对（比对替换前的模板才能命中）
+        // ② 重试时从模板重建，避免在已含域名的最终 URL 上再次拼域名
+        const rawUrl = config.__originUrl || config.url;
+        config.__originUrl = rawUrl;
+        config.url = buildJinyiRequestUrl({
+          rawUrl,
+          channelCode,
+          cinemaId: cinema_id,
+          isDev: IS_DEV
+        });
       }
 
       return config;

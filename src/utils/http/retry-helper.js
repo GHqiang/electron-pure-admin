@@ -6,6 +6,17 @@
 import axios from "axios";
 
 /**
+ * 取用于重试白名单比对的 URL
+ * 优先 __originUrl：部分平台（如金逸）的接口路径在请求拦截器里会把 channelCode /
+ * cinema_id 占位符替换成真实值，用替换后的最终 URL 比对白名单永远不命中。
+ * 未设置 __originUrl 的模块回退到原来的 config.url / config.originalUrl，行为不变。
+ * @param {Object} config - axios 请求配置
+ * @returns {string}
+ */
+export const resolveWhitelistUrl = config =>
+  config?.__originUrl || config?.url || config?.originalUrl || "";
+
+/**
  * 判断是否是网络错误
  * @param {Error} error - Axios 错误对象
  * @returns {boolean}
@@ -99,11 +110,13 @@ export const handleNetworkRetry = async (
   }
 
   // 检查是否满足重试条件
+  // 白名单比对优先用 __originUrl（占位符替换前的模板）：金逸等接口的路径在发请求时
+  // 已被改写成含真实 channelCode/cinema_id 的最终 URL，用最终 URL 比对白名单永不命中
   const isRetryable = isRetryableError(error);
   const canRetry =
     config.noRetry !== true &&
     (whitelist.length === 0 ||
-      checkUrlCanRetry(config.url || config.originalUrl, whitelist));
+      checkUrlCanRetry(resolveWhitelistUrl(config), whitelist));
 
   if (isRetryable && canRetry && config.retryCount < maxRetries) {
     config.retryCount += 1;
