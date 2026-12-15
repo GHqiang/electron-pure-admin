@@ -3,7 +3,13 @@
 
 import BasePlatformAdapter from "../../core/BasePlatformAdapter.js";
 import shoutuApi from "@/api/shoutu-api.js";
-import { mockDelay, generateTicketImage, uploadBlobImage, sendWxPusherMessage } from "@/utils/utils.js";
+import {
+  mockDelay,
+  generateTicketImage,
+  uploadBlobImage,
+  sendWxPusherMessage
+} from "@/utils/utils.js";
+import { maybeNotifyGrabHint } from "./grabHint.js";
 
 /**
  * 守兔平台适配器
@@ -111,15 +117,19 @@ export default class ShoutuAdapter extends BasePlatformAdapter {
   async submitOffer(params, options = {}) {
     const log = this._getLogger(options);
     try {
-      log.infoSave("提交报价参数", params);
+      // 秒单条件判断附加字段，剔除后再发给接口
+      const { offerRule, order, ...apiParams } = params || {};
+      log.infoSave("提交报价参数", apiParams);
 
       if (this.isTestOrder) {
         log.infoSave("测试单暂不进行报价", { params });
         return { code: 1, msg: "测试单" };
       }
 
-      const res = await this.api.submitOffer(params);
+      const res = await this.api.submitOffer(apiParams);
       log.infoSave("提交报价返回", res);
+      // 无秒单接口：利润达标时推微信提醒人工抢单（不阻塞、异常内部已吞掉）
+      void maybeNotifyGrabHint(offerRule, order, log);
       return res;
     } catch (error) {
       log.errorSave("提交报价异常", { error, params });
