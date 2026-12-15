@@ -2351,6 +2351,37 @@ window.setupExpireCouponNotification = setupExpireCouponNotification;
 const getOrginValue = value => JSON.parse(JSON.stringify(value));
 
 // 格式化错误信息对象
+// 兜底截断（2026-12-14）：err_info 最终落入 offer_record_fail / ticket_record 的 TEXT 列，
+// MySQL TEXT 上限是 65535 **字节**（不是字符；中文 1 字 = 3 字节），
+// 实测「获取目标影院失败」会带上 165 家影院的完整对象（>100KB），
+// 超长会让整条失败记录 INSERT 失败被丢弃（ER_DATA_TOO_LONG）。
+// 此处按 UTF-8 字节截断，保证不再丢记录；影院列表的体积精简见
+// common/cinemaListSummary.js。
+const MAX_ERR_INFO_BYTES = 60000; // 预留约 5KB 余量给 TEXT 上限与行内其它字段
+const utf8CharBytes = ch => {
+  const cp = ch.codePointAt(0);
+  if (cp < 0x80) return 1;
+  if (cp < 0x800) return 2;
+  if (cp < 0x10000) return 3;
+  return 4;
+};
+const errInfoByteLength = str => {
+  let bytes = 0;
+  for (const ch of str) bytes += utf8CharBytes(ch);
+  return bytes;
+};
+// 按字节上限截断，且不切断多字节字符/代理对
+const truncateErrInfoByBytes = (str, maxBytes) => {
+  let bytes = 0;
+  let end = 0;
+  for (const ch of str) {
+    const size = utf8CharBytes(ch);
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += ch.length;
+  }
+  return str.slice(0, end);
+};
 const formatErrInfo = errInfo => {
   let errInfoStr;
   if (!errInfo) return "";
@@ -2374,6 +2405,26 @@ const formatErrInfo = errInfo => {
     } catch (error) {
       console.warn("错误信息转换异常", error);
       errInfoStr = errInfo.toString();
+    }
+  }
+  if (typeof errInfoStr === "string") {
+    const totalBytes = errInfoByteLength(errInfoStr);
+    if (totalBytes > MAX_ERR_INFO_BYTES) {
+      // 截断后必须仍是合法 JSON：sfc/offerManage.js 等处会 JSON.parse(err_info)，
+      // 直接切半截会抛异常。改为包装对象 + 原始内容前缀预览，保证可解析且可排查。
+      let allow = MAX_ERR_INFO_BYTES - 200;
+      let wrapped = "";
+      for (let i = 0; i < 5; i++) {
+        const preview = truncateErrInfoByBytes(errInfoStr, allow);
+        wrapped = JSON.stringify({
+          truncated: true,
+          originalBytes: totalBytes,
+          preview
+        });
+        if (errInfoByteLength(wrapped) <= MAX_ERR_INFO_BYTES) break;
+        allow = Math.floor(allow * 0.8);
+      }
+      return wrapped;
     }
   }
   return errInfoStr;

@@ -24,6 +24,7 @@ import {
 import { APP_API_OBJ } from "@/common/index";
 import svApi from "@/api/sv-api";
 import { getCachedThirdPartyIdsWithCache } from "@/common/core/thirdPartyIdsCache";
+import { summarizeCinemaList } from "../common/cinemaListSummary";
 
 export default class SfcCinemaManage {
   constructor(order, logger) {
@@ -191,7 +192,7 @@ export default class SfcCinemaManage {
         if (!cinema_id) {
           this.logger.errorSave("获取目标影院失败", {
             error: cinemaIdRes?.error,
-            cinemaList,
+            cinemaList: summarizeCinemaList(cinemaList),
             cinema_name,
             app_name,
             city_name

@@ -47,6 +47,7 @@ import BaseOfferPrice from "@/common/core/BaseOfferPrice.js";
 import H5UmeCardQuanManage from "./cardQuanManage.js";
 import H5UmeCinemaManage from "./cinemaManage.js";
 import H5UmeSeatManage from "./seatManage.js";
+import { summarizeCinemaList } from "../common/cinemaListSummary";
 
 const tokens = platTokens();
 
@@ -698,7 +699,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
         }
         if (!targetCinema) {
           this.logger.errorSave("获取目标影院失败", {
-            cinemaList,
+            cinemaList: summarizeCinemaList(cinemaList),
             cinema_code,
             cinema_name,
             app_name: appFlag,

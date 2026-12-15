@@ -24,6 +24,7 @@ import {
 import { APP_API_OBJ } from "@/common/index";
 import svApi from "@/api/sv-api";
 import { getCachedThirdPartyIdsWithCache } from "@/common/core/thirdPartyIdsCache";
+import { summarizeCinemaList } from "../common/cinemaListSummary";
 
 // 影片版本短码记忆（进程内）
 // 第三方ID缓存 key 只有 影院+影片名、不含影片版本，命中后可能是别的版本短码（如 IMAX2D 版套到 2D 场次）。
@@ -195,7 +196,7 @@ export default class LmaCinemaManage {
         if (!cinema_id) {
           this.logger.errorSave("获取目标影院失败", {
             error: cinemaIdRes?.error,
-            cinemaList,
+            cinemaList: summarizeCinemaList(cinemaList),
             cinema_name,
             app_name,
             city_name

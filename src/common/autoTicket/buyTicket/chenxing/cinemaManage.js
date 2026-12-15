@@ -35,6 +35,10 @@ import { isResilienceApp } from "@/utils/http/rateLimitGuard";
 import { GET_APP_INFO } from "@/common/constant";
 // 机器登录用户信息
 import { platTokens } from "@/store/platTokens";
+import {
+  summarizeCinemaList,
+  summarizeCityCinemaList
+} from "../common/cinemaListSummary";
 const {
   userInfo: { rule }
 } = platTokens();
@@ -100,7 +104,7 @@ export default class CinemaManage {
       if (!cityCinemaList?.length) {
         this.logger.errorSave("获取目标城市影院列表失败", {
           city_name,
-          cityCinemaList
+          cityCinemaList: summarizeCityCinemaList(cityCinemaList)
         });
         return;
       }
@@ -109,7 +113,7 @@ export default class CinemaManage {
       let cinemaList = this.getTargetCityCinemas(cityCinemaList);
       if (!cinemaList?.length) {
         this.logger.errorSave("获取全部影院列表失败", {
-          cityCinemaList
+          cityCinemaList: summarizeCityCinemaList(cityCinemaList)
         });
         return;
       }
@@ -120,7 +124,7 @@ export default class CinemaManage {
         this.logger.errorSave("获取目标影院失败", {
           cinema_name,
           cinema_code,
-          cinemaList,
+          cinemaList: summarizeCinemaList(cinemaList),
           appFlag,
           city_name
         });

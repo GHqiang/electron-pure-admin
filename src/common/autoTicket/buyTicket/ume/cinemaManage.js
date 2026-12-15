@@ -22,6 +22,7 @@ import {
 import { APP_API_OBJ } from "@/common/index";
 import svApi from "@/api/sv-api";
 import { getCachedThirdPartyIdsWithCache } from "@/common/core/thirdPartyIdsCache";
+import { summarizeCinemaList } from "../common/cinemaListSummary";
 
 export default class UmeCinemaManage {
   constructor(order, logger) {
@@ -161,7 +162,7 @@ export default class UmeCinemaManage {
         }
         if (!targetCinema) {
           this.logger.errorSave("获取目标影院失败", {
-            cinemaList,
+            cinemaList: summarizeCinemaList(cinemaList),
             cinema_code,
             app_name: appFlag
           });
