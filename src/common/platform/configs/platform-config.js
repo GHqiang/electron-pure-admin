@@ -196,9 +196,12 @@ export const PLATFORM_CONFIGS = {
         // 与 platManage.js 原始分支保持一致：固定文案，不采用调用方传入的 reason
         remark: "渠道无法出票"
       }),
-      offerParams: ({ order, price }) => ({
+      offerParams: ({ order, price, offerRule }) => ({
         order_id: order.id,
-        price: price * 100 // 芒果平台价格需要乘以100
+        price: price * 100, // 芒果平台价格需要乘以100
+        // 供适配器判断秒单条件（无秒单接口时推提醒），不参与接口提交
+        offerRule,
+        order
       })
     },
     transformOrder: order => ({
@@ -349,9 +352,12 @@ export const PLATFORM_CONFIGS = {
         extra_close_cause: "无最优座位"
       }),
       // 与旧版 useYinghuasuanOffer 一致：接口字段为 invitation_id(order.id)、quote_price
-      offerParams: ({ order, price }) => ({
+      // offerRule/order 仅供适配器做秒单条件判断，submitOffer 内会剔除后再调用接口
+      offerParams: ({ order, price, offerRule }) => ({
         invitation_id: String(order.id),
-        quote_price: String(price)
+        quote_price: String(price),
+        offerRule,
+        order
       })
     },
     transformOrder: order => ({
@@ -416,10 +422,13 @@ export const PLATFORM_CONFIGS = {
         reason: ""
       }),
       // 与旧版 useShoutuOffer 一致：接口字段为 orderUUID(order.id)、userUUID、price
-      offerParams: ({ order, price }) => ({
+      // offerRule/order 仅供适配器做秒单条件判断，submitOffer 内会剔除后再调用接口
+      offerParams: ({ order, price, offerRule }) => ({
         orderUUID: order.id,
         userUUID: window.localStorage?.getItem("shoutuPlatUserUUID") || "",
-        price
+        price,
+        offerRule,
+        order
       })
     },
     transformOrder: order => ({

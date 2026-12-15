@@ -801,7 +801,9 @@ const sendWxPusherMessage = async ({
   expirePhone, // 失效手机号
   cardNoByPwdError, // 密码错误卡号
   quan_flag,
-  black_quans
+  black_quans,
+  expectProfit, // msgType 16：预计利润
+  grabThreshold // msgType 16：秒单阈值
 }) => {
   const {
     plat_name,
@@ -975,6 +977,24 @@ const sendWxPusherMessage = async ({
     影院：${app_name || orderInfo?.app_name}; <br/>
     券标识：${quan_flag};<br/>
     提示：${transferTip};<br/>
+    </p>`;
+  } else if (msgType === 16) {
+    summary = plat_name + "符合秒单条件，请手动抢单";
+    content = `<p>
+    时间：${getCurrentTime()}; <br/>
+    用户：${userInfo.name}; <br/>
+    平台：${plat_name}; <br/>
+    单号：${order_number}; <br/>
+    城市：${city_name}; <br/>
+    影院：${cinema_name}; <br/>
+    影厅：${hall_name}; <br/>
+    片名：${film_name}; <br/>
+    场次：${show_time}; <br/>
+    座位：${lockseat}; <br/>
+    中标价：${supplier_end_price}; <br/>
+    预计利润：${expectProfit}; <br/>
+    秒单阈值：${grabThreshold}; <br/>
+    提示：该平台暂无秒单接口，本单利润达标，请尽快到平台手动抢单。<br/>
     </p>`;
   }
 
