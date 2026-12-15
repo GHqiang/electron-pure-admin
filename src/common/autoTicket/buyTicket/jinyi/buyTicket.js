@@ -43,6 +43,7 @@ import CardQuanManage from "./cardQuanManage";
 import PlatManage from "../platManage";
 import { syncCardAfterPayment } from "@/common/autoTicket/buyTicket/common/cardBalanceSync";
 import { dictTable } from "@/store/dictTable";
+import { verifyMemberPriceAtTicket } from "@/common/core/memberPriceService.js";
 const dictStore = dictTable();
 
 /**
@@ -388,6 +389,23 @@ class JinyiBuyTicket extends BaseBuyTicket {
       // 座位支付总价格
       let seatPayTotalPrice = calcResult?.data?.ticket_total_price;
       this.logger.infoSave("座位支付总价格", { seatPayTotalPrice });
+      // 出票阶段价格核对：报价时保存的会员基础价(real_member_price) vs 出票实时算价，
+      // 无论后续出票成功/失败都记录核对埋点；不一致时立即失效该影院取价缓存
+      verifyMemberPriceAtTicket({
+        appName: this.appFlag,
+        appType: "jinyi_applet",
+        quotedBasePrice: this.offerRule?.real_member_price,
+        actualTotalPrice: seatPayTotalPrice,
+        ticketNum: calcResult?.data?.ticket_num || ticket_num,
+        logger: this.logger,
+        context: {
+          order_number,
+          cinema_id,
+          schedule_id,
+          card_id: targetCardId,
+          plat_name
+        }
+      });
       // 4、使用优惠券或者会员卡（仅判断是否有可用卡及券）
       const cardQuanRes = await this.cardQuanManage.useQuanOrCard({
         buyTicketInfo,

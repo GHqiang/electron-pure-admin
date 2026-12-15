@@ -5,10 +5,18 @@ import {
   formatErrInfo,
   calculateMarkup,
   isCurrentTimeInRange,
-  addDecimal
+  addDecimal,
+  getCinemaLoginInfoList
 } from "@/utils/utils.js";
 import { dictTable } from "@/store/dictTable";
 import { isPlatQuotedRule } from "@/common/platQuoteRule";
+import { GET_APP_INFO } from "@/common/constant";
+import {
+  getMemberPriceCacheConfig,
+  getOrFetchMemberPrice,
+  getOrFetchMovieInfoContext
+} from "@/common/core/memberPriceService";
+import { enqueueMemberPriceQuoteMetric } from "@/common/core/memberPriceMetrics";
 const dictStore = dictTable();
 /**
  * 报价基类
@@ -45,10 +53,48 @@ export default class BaseOfferPrice {
    * @param {Array} params.offerList - 报价列表（可选）
    * @returns {Promise<Object>} 报价结果 { endPrice, offerRule, order_number } 或 { err_msg, err_info, endPrice: null, offerRule }
    */
-  async getEndOfferPrice({ order, offerList }) {
+  async getEndOfferPrice(params = {}) {
+    const startedAt = Date.now();
+    this._memberPriceQuoteMetric = {
+      l0Hit: false,
+      l1Hit: false,
+      bypassReason: "",
+      skipSteps: [],
+      shadowChecked: 0,
+      shadowSame: null,
+      cardParamMode: ""
+    };
+    let result;
+    try {
+      result = await this._getEndOfferPriceCore(params);
+      return result;
+    } finally {
+      this._flushMemberPriceQuoteMetric(params, result, startedAt);
+    }
+  }
+
+  /**
+   * 报价主流程（原 getEndOfferPrice 方法体）；由 getEndOfferPrice 包一层仅用于汇总报价级埋点。
+   */
+  async _getEndOfferPriceCore(params = {}) {
+    const {
+      order,
+      offerList,
+      deadlineAt,
+      priceDeadlineAt,
+      timeoutFlag,
+      timeoutGuardEnabled = false
+    } = params;
     try {
       // 0. 持有订单对象：各系列 calculateCostProfit 取 plat_name/needInvoice 计算手续费率（getPlatFeeRate）依赖 this.order
       this.order = order;
+      // 报价超时治理上下文（默认关闭）：单个订单的取价截止时间（为提交预留预算）
+      this.deadlineAt = deadlineAt || 0;
+      this.priceDeadlineAt = priceDeadlineAt || deadlineAt || 0;
+      this.timeoutFlag = timeoutFlag || null;
+      this.deadlineGuardEnabled = !!timeoutGuardEnabled;
+      // 会员价上下文缓存本次是否命中（部分系列 getMovieInfo 有 cardList 等副作用，需要感知后重建）
+      this._memberPriceContextFromCache = false;
 
       // 1. 初始化模块
       this.initModules(order);
@@ -310,6 +356,164 @@ export default class BaseOfferPrice {
    */
   async getMemberPrice({ order, movieData }) {
     throw new Error(`影院系列 ${this.appFlag} 未实现 getMemberPrice 方法`);
+  }
+
+  /**
+   * 当前系列 app_type（会员价缓存策略/指标维度）
+   */
+  getMemberPriceAppType() {
+    return GET_APP_INFO(this.appFlag)?.app_type_code || "";
+  }
+
+  /**
+   * 报价取价实际使用的登录 sessionId（用于 L1 key；不降级为稳定账号标识）
+   */
+  getMemberPriceSessionId(order) {
+    try {
+      const list = getCinemaLoginInfoList(!order?.need_unsplit_login) || [];
+      const target = list.find(
+        item =>
+          item.app_name === (order?.app_name || this.appFlag) && item.session_id
+      );
+      return target?.session_id || "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /**
+   * 获取 movieInfo（可选 L0 统一上下文缓存；遵循 memberPriceCacheMode 与两级白名单）
+   * loader 必须是纯取上下文函数；规则匹配仍由调用方按当前规则实时执行。
+   */
+  async fetchMovieInfoWithContextCache(order, loader, options = {}) {
+    return await getOrFetchMovieInfoContext({
+      appType: this.getMemberPriceAppType(),
+      appName: this.appFlag,
+      order,
+      sessionId: this.getMemberPriceSessionId(order),
+      extra: options.extra || "",
+      loader,
+      logger: this.logger,
+      onSource: source => {
+        this._memberPriceContextFromCache = source === "cache";
+        if (
+          this._memberPriceQuoteMetric &&
+          source === "cache" &&
+          !this._memberPriceQuoteMetric.l0Hit
+        ) {
+          this._memberPriceQuoteMetric.l0Hit = true;
+          this._memberPriceQuoteMetric.skipSteps.push("movieInfoResolve");
+        }
+      }
+    });
+  }
+
+  /**
+   * 获取 real_member_price（每票真实会员价），按 v4 服务做 L1 缓存/影子/observe。
+   * loader 只能返回 real_member_price，不得把卡折扣后成本价/最终报价塞进来。
+   */
+  async fetchRealMemberPriceWithCache({
+    order,
+    movieInfo,
+    pricePolicy = "",
+    sessionId,
+    cardParam = "",
+    areaInfo = "",
+    loader
+  }) {
+    return await getOrFetchMemberPrice({
+      appType: this.getMemberPriceAppType(),
+      appName: this.appFlag,
+      order,
+      movieInfo,
+      ticketNum: order?.ticket_num,
+      pricePolicy: String(pricePolicy ?? ""),
+      sessionId:
+        sessionId === undefined || sessionId === null
+          ? this.getMemberPriceSessionId(order)
+          : sessionId,
+      cardParam,
+      areaInfo,
+      platName: this.plat_name,
+      loader,
+      onResult: info => {
+        const metric = this._memberPriceQuoteMetric;
+        if (!metric) return;
+        if (info?.source === "bypassed") {
+          metric.bypassReason = "memberPriceRule=2";
+        }
+        if (info?.source === "cache" || info?.source === "shared") {
+          metric.l1Hit = true;
+          if (!metric.skipSteps.includes("memberPriceFetch")) {
+            metric.skipSteps.push("memberPriceFetch");
+          }
+        }
+        if (info?.source === "shadow") {
+          metric.shadowChecked = 1;
+          metric.shadowSame =
+            info.same === true ? 1 : info.same === false ? 0 : null;
+        }
+        if (metric.cardParamMode === "" && cardParam !== undefined) {
+          metric.cardParamMode = cardParam ? "card" : "none";
+        }
+      },
+      logger: this.logger
+    });
+  }
+
+  /**
+   * 报价级埋点同步入队（异步批量上报，不阻塞报价）；字段缺失用 null 表示，不猜测。
+   */
+  _flushMemberPriceQuoteMetric(params, result, startedAt) {
+    try {
+      const metric = this._memberPriceQuoteMetric || {};
+      const order = params?.order || {};
+      const offerRule = result?.offerRule || {};
+      const skipSteps = metric.skipSteps || [];
+      const record = {
+        app_type: this.getMemberPriceAppType(),
+        app_name: this.appFlag,
+        plat_name: this.plat_name,
+        order_number: order.order_number || result?.order_number || "",
+        member_price_rule:
+          offerRule.memberPriceRule !== undefined &&
+          offerRule.memberPriceRule !== null
+            ? String(offerRule.memberPriceRule)
+            : "",
+        cache_bypass_reason: metric.bypassReason || "",
+        l0a_hit: metric.l0Hit ? 1 : null,
+        l1_hit: metric.l1Hit ? 1 : null,
+        skip_steps: skipSteps,
+        skip_step_count: skipSteps.length,
+        total_duration_ms: Date.now() - startedAt,
+        success:
+          result &&
+          result.err_msg === undefined &&
+          result.endPrice !== null &&
+          result.endPrice !== undefined
+            ? 1
+            : 0,
+        err_msg: result?.err_msg || "",
+        shadow_checked: metric.shadowChecked ? 1 : null,
+        shadow_same: metric.shadowSame,
+        session_present: this.getMemberPriceSessionId(order) ? 1 : 0,
+        card_param_mode: metric.cardParamMode || "",
+        api_call_count: null
+      };
+      getMemberPriceCacheConfig()
+        .then(config => {
+          enqueueMemberPriceQuoteMetric({
+            ...record,
+            cache_mode: config?.mode || "off",
+            cache_enabled:
+              config?.mode === "on" || config?.mode === "shadow" ? 1 : null
+          });
+        })
+        .catch(() => {});
+    } catch (error) {
+      // 埋点失败不影响报价
+    }
+    this._memberPriceQuoteMetric = null;
   }
 
   /**

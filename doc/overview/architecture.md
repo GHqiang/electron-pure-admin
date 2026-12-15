@@ -115,9 +115,28 @@
 | `lierenFixedOfferToPlatTimeRange` | 猎人报价时间范围 | `9-23` | — |
 | `bigChainSeriesConcurrency` | 大连锁专属并发 | `{"wanda":1,"sfc":1,"ume":1}` | — |
 | `handledOrdersCapacity` | 去重 Map 容量 | 500 | 500（一致） |
+| `offerTimeoutGuardMode` | 报价超时治理模式（off/on），默认 off | 未配置即 off | off |
+| `offerTimeoutGuardApps` | 超时治理启用 app 白名单（逗号分隔，支持 `*`；留空或 `*`=全部 app） | 未配置即全部 app（mode=on 时） | 空=`*`=全部 |
+| `offerSubmitReserveMs` | 报价提交阶段预留预算(ms)，默认 2000，最大超时一半 | 未配置即 2000 | 2000 |
+| `jinyiSeatCandidateLimit` | 金逸报价取价候选座上限（1~60，默认 10） | 未配置即 10 | 10 |
+| `offerAppGateMode` | 设备内按 app_name 的全局执行通道模式（off/observe/on），默认 off | 未配置即 off | off |
+| `offerAppGateConcurrency` | 应用级执行通道全局默认并发（数字 1/2 等，默认 1，范围 1~8；兼容旧 JSON map） | 未配置即 1 | 1 |
+| `offerAppGateConcurrencyByApp` | 按 app_name 覆盖并发上限 JSON map（如 `{"wanda":2}`），优先于 app_type 与全局默认 | `{}` | `{}` |
+| `offerAppGateConcurrencyByAppType` | 按 app_type_code 覆盖并发上限 JSON map，优先于全局默认、低于 app_name 覆盖 | `{}` | `{}` |
+| `offerAppGateTicketEnabled` | 出票是否参与应用级执行通道（默认开，1/on 开启，off/0/false 关闭） | 未配置即开启 | 开启 |
+| `memberPriceCacheMode` | 全系列会员价缓存模式 off/observe/shadow/on（默认 off） | off | off |
+| `memberPriceCacheAppTypes` | 会员价缓存 app_type 白名单（逗号分隔，留空或 `*`=全部） | 空=`*` | `*` |
+| `memberPriceCacheApps` | 会员价缓存 app_name 白名单（留空或 `*`=全部） | 空=`*` | `*` |
+| `memberPriceCacheTtlMsByAppType` | 会员价 L1 TTL JSON map（默认 `{"*":90000}`） | `{"*":90000}` | `{"*":90000}` |
+| `memberPriceCacheContextTtlMsByAppType` | 会员价 L0 上下文 TTL JSON map（默认 `{"*":90000}`） | `{"*":90000}` | `{"*":90000}` |
+| `memberPriceCacheMaxSize` | 会员价 L0/L1 各自 LRU 上限（默认 2000，最大 20000） | 2000 | 2000 |
+| `memberPriceCacheContextVersion` | 会员价上下文契约版本（变化使旧缓存失效） | 1 | 1 |
 
 ## 8. 最近相关变更
 
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件，更早的历史直接查 changes 目录。
 
 - （打底完成后，后续按规则持续追加/替换）
+- `2026-12-15-报价超时与应用级并发治理.md` — 报价超时治理（预算 deadline/提交预留/金逸单候选单次锁座/候选可扩量/清定时器）+ 设备内按 app_name 全局执行通道（出票优先、最早截止优先）+ 取价缓存协同
+- `2026-12-15-应用级并发通道分级配置与出票接入.md` — 应用级并发通道支持全局默认并发 + app_name/app_type 覆盖（优先级 app_name > app_type > 全局）+ 出票默认参与/可开关
+- `2026-12-15-全系列会员价取价服务与分层缓存实现.md` — 统一会员价取价服务（L0/L1、sessionId+取价卡参数 key、策略2绕过、observe/shadow/on、两级白名单）+ 八系列接入 + 埋点表/上报接口

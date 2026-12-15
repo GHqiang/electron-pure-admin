@@ -94,8 +94,10 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
       }
       matchRuleList = JSON.parse(JSON.stringify(matchRuleList));
 
-      // 2. 电影格式过滤
-      const movieInfo = await this.getMovieInfo();
+      // 2. 电影格式过滤（上下文可走 L0 缓存；规则匹配仍按当前规则实时执行）
+      const movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.getMovieInfo()
+      );
       this.logger.infoSave("获取电影信息", { movieInfo });
       if (!movieInfo) return null;
       matchRuleList = this.filterByFilmType(
@@ -243,65 +245,81 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
       );
       let fenghuangToken = useLoginList[0]?.session_id;
       // 从座位信息里获取优惠活动列表
-      let seatParams = {
-        cinemaLinkId,
-        scheduleId,
-        scheduleKey,
-        pageInit: false,
-        fenghuangToken
-      };
-      const targetSeatRes = await this.seatManage.getSeatLayout(seatParams);
-      let areaInfoList = targetSeatRes?.areaInfoList || [];
-      let seatData = targetSeatRes?.seatData || [];
-      this.logger.infoSave("获取到座位价格信息列表", {
-        areaInfoList
-      });
-      let basePrice;
-      if (areaInfoList.length) {
-        // 取最高价
-        let areaIdSortList = areaInfoList.sort(
-          (a, b) => b.salePrice - a.salePrice
-        );
-        if (minAddAmountRule?.memberPriceRule == "2") {
-          let seatList = seatData.filter(item => item.status === "N");
-          areaInfoList = areaInfoList.map(item => {
-            return {
-              ...item,
-              numRatio: Math.floor(
-                (seatList.filter(itemA => itemA.areaId == item.areaId).length *
-                  100) /
-                  seatList.length
-              )
-            };
+      const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: minAddAmountRule?.memberPriceRule,
+        sessionId: fenghuangToken || this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          let seatParams = {
+            cinemaLinkId,
+            scheduleId,
+            scheduleKey,
+            pageInit: false,
+            fenghuangToken
+          };
+          const targetSeatRes = await this.seatManage.getSeatLayout(seatParams);
+          let areaInfoList = targetSeatRes?.areaInfoList || [];
+          let seatData = targetSeatRes?.seatData || [];
+          this.logger.infoSave("获取到座位价格信息列表", {
+            areaInfoList
           });
-          this.logger.infoSave("获取到座位分区余座占比", { areaInfoList });
+          let basePrice;
+          if (areaInfoList.length) {
+            // 取最高价
+            let areaIdSortList = areaInfoList.sort(
+              (a, b) => b.salePrice - a.salePrice
+            );
+            if (minAddAmountRule?.memberPriceRule == "2") {
+              let seatList = seatData.filter(item => item.status === "N");
+              areaInfoList = areaInfoList.map(item => {
+                return {
+                  ...item,
+                  numRatio: Math.floor(
+                    (seatList.filter(itemA => itemA.areaId == item.areaId)
+                      .length *
+                      100) /
+                      seatList.length
+                  )
+                };
+              });
+              this.logger.infoSave("获取到座位分区余座占比", { areaInfoList });
 
-          areaIdSortList = areaInfoList.sort((a, b) => b.numRatio - a.numRatio);
-          this.logger.infoSave("按照座位占比从高到低获取座位", {
-            areaIdSortList
-          });
-        } else {
-          this.logger.infoSave("按照座位价格从高到低获取座位", {
-            areaIdSortList
-          });
+              areaIdSortList = areaInfoList.sort(
+                (a, b) => b.numRatio - a.numRatio
+              );
+              this.logger.infoSave("按照座位占比从高到低获取座位", {
+                areaIdSortList
+              });
+            } else {
+              this.logger.infoSave("按照座位价格从高到低获取座位", {
+                areaIdSortList
+              });
+            }
+            // 获取票数对应座位来获取价格
+            let seatTotalPrice = await this.getSeatPriceByTicket(
+              order.ticket_num,
+              areaIdSortList,
+              seatData,
+              movieInfo,
+              fenghuangToken
+            );
+            if (!seatTotalPrice) return null;
+            basePrice = (seatTotalPrice * 100) / order.ticket_num / 100;
+            this.logger.infoSave("座位总价除以票数得到会员价", {
+              basePrice,
+              seatTotalPrice
+            });
+          }
+          return basePrice;
         }
-        // 获取票数对应座位来获取价格
-        let seatTotalPrice = await this.getSeatPriceByTicket(
-          order.ticket_num,
-          areaIdSortList,
-          seatData,
-          movieInfo,
-          fenghuangToken
-        );
-        if (!seatTotalPrice) return null;
-        basePrice = (seatTotalPrice * 100) / order.ticket_num / 100;
-        this.logger.infoSave("座位总价除以票数得到会员价", {
-          basePrice,
-          seatTotalPrice
-        });
+      });
+      if (realMemberPrice === null || realMemberPrice === undefined) {
+        return realMemberPrice;
       }
       // 计算最优折扣
-      return this.calculateBestDiscount(cardList, basePrice);
+      return this.calculateBestDiscount(cardList, realMemberPrice);
     } catch (error) {
       this.logger.errorSave("获取会员价异常", error);
       return null;

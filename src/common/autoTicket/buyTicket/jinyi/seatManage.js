@@ -238,6 +238,11 @@ export default class SeatManage {
 
       this.logger.info("锁定座位参数", params);
       const axiosConfig = data.silentError ? { silentError: true } : {};
+      if (data.deadlineAt) {
+        const remaining = data.deadlineAt - Date.now();
+        if (remaining <= 0) throw new Error("报价取价预算耗尽");
+        axiosConfig.timeout = Math.min(20000, remaining);
+      }
       const res = await this.appApi.lockSeat(params, axiosConfig);
       this.logger.infoSave(`第${inx}次锁定座位成功`, { res, params });
       return res;

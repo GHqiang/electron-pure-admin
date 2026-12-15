@@ -29,6 +29,11 @@ import {
   stopFetchAlarmMonitor,
   countFetchFailLogs
 } from "./fetchAlarmMonitor.js";
+import {
+  acquireOfferAppGateSlot,
+  getOfferAppGateLimit,
+  resolveOfferAppGateConfig
+} from "./offerAppGate.js";
 import { checkFilmBlocked } from "@/utils/blockedFilm.js";
 const dictStore = dictTable();
 const tokens = platTokens();
@@ -535,6 +540,71 @@ export default class BaseOfferQueue {
   }
 
   /**
+   * 报价超时治理开关：字典 offerTimeoutGuardMode=on 即启用；
+   * offerTimeoutGuardApps 为空或包含 "*" 时对所有 app 生效（统一开启无需列全 app_name），
+   * 配置了具体名单时仅名单内 app 生效。默认 off（行为与旧版一致）。
+   */
+  _isOfferTimeoutGuardEnabled(order) {
+    const mode = String(dictStore.dictInfo?.offerTimeoutGuardMode ?? "off")
+      .trim()
+      .toLowerCase();
+    if (mode !== "on") return false;
+    const appsRaw = String(
+      dictStore.dictInfo?.offerTimeoutGuardApps ?? ""
+    ).trim();
+    // 统一开启：mode=on 且未配置名单 / 配置 * 时对所有 app 生效
+    if (!appsRaw || appsRaw === "*") return true;
+    const apps = appsRaw
+      .split(",")
+      .map(item => item.trim())
+      .filter(Boolean);
+    if (!apps.length) return false;
+    const appName = order?.app_name || order?.appName || "";
+    return apps.includes("*") || (!!appName && apps.includes(appName));
+  }
+
+  /**
+   * 提交阶段预留预算（毫秒）：给 submitOffer 等尾部步骤留时间，
+   * 取价/锁座不得超过 deadlineAt - reserve；默认 2000，最多占超时的一半
+   */
+  _getOfferSubmitReserveMs(timeoutMs) {
+    const raw = Number(dictStore.dictInfo?.offerSubmitReserveMs);
+    const configured = Number.isFinite(raw) && raw >= 0 ? raw : 2000;
+    const maxReserve = Math.max(0, Math.floor(Number(timeoutMs) / 2));
+    return Math.min(configured, maxReserve);
+  }
+
+  /**
+   * 申请设备内按 app_name 的执行通道（跨平台队列共享；默认关闭）
+   * 必须与 finally 中 release 成对；异常/关闭时返回 null（放行，不阻塞报价）
+   */
+  async _acquireOfferAppGateLease(order) {
+    try {
+      if (this.isTestOrder) return null;
+      const config = resolveOfferAppGateConfig(dictStore.dictInfo || {});
+      if (config.mode === "off") return null;
+      const appName =
+        order?.app_name || order?.appName || this.getSeriesKey(order);
+      const appType =
+        order?.app_type_code || GET_APP_INFO(appName)?.app_type_code || "";
+      const limit = getOfferAppGateLimit(config, appName, appType);
+      const offerEndTime = Number(order?.offer_end_time);
+      const priority =
+        Number.isFinite(offerEndTime) && order?.offer_end_time
+          ? offerEndTime
+          : Number.MAX_SAFE_INTEGER;
+      return await acquireOfferAppGateSlot(appName, {
+        mode: config.mode,
+        limit,
+        priority
+      });
+    } catch (error) {
+      console.warn("获取应用级报价执行通道异常，放行", error);
+      return null;
+    }
+  }
+
+  /**
    * 记录某系列正在执行的订单号（与 runningCountBySeries 同步维护）
    * @param {string} sk - 系列标识
    * @param {string} orderNumber - 订单号
@@ -705,9 +775,6 @@ export default class BaseOfferQueue {
     const limit = Number(this._getSeriesConcurrencyLimit(sk)) || 2;
     const running = this.runningCountBySeries.get(sk) || 0;
     const aheadSameSeries = this._getRunnableSameSeriesAhead(order);
-    const globalPos = this.queue.findIndex(
-      o => o.order_number === order.order_number
-    );
     return {
       // 说明: "入队时【同系列】调度诊断：仅分析本系列是否被同类型挡住，其它系列排队不计入阻塞",
       调度结论: this._buildSeriesDelaySummary(order),
@@ -1018,6 +1085,7 @@ export default class BaseOfferQueue {
    */
   async orderHandle(order) {
     const logger = new Logger({ logType: 1 });
+    let gateLease = null;
     try {
       if (this.isRunning || this.isTestOrder) {
         logger.init(order);
@@ -1051,6 +1119,15 @@ export default class BaseOfferQueue {
           });
           logger.logUpload();
           return;
+        }
+        // 设备内按 app_name 的全局执行通道（字典灰度，默认 off）；等待不计入订单报价处理预算
+        gateLease = await this._acquireOfferAppGateLease(order);
+        if (gateLease?.waitedMs > 0) {
+          logger.infoSave("报价等待应用级执行通道", {
+            app_name: order.app_name || order.appName || "",
+            waited_ms: gateLease.waitedMs,
+            gate_mode: gateLease.mode
+          });
         }
         const orderHandleStartAt = Date.now();
         let offerResult;
@@ -1109,6 +1186,7 @@ export default class BaseOfferQueue {
           const seriesRunning = this.runningCountBySeries.get(sk) || 0;
           logger.infoSave("订单报价链路开始", {
             入队到开跑耗时ms: queueWaitMs,
+            应用级通道等待ms: gateLease?.waitedMs ?? 0,
             本系列正在报价数: seriesRunning,
             本系列正在报价订单号: this._getRunningOrders(sk)
           });
@@ -1119,30 +1197,49 @@ export default class BaseOfferQueue {
           }
           // 超时保护：超过 offerHandleTimeout 直接结束，不再等待报价结果
           // 若 submitOffer 已在超时前发出，singleOffer 内部会在完成后自行补写成功报价记录
-          const singleOfferStartAt = Date.now();
+          // 超时治理开启时：处理预算从 orderHandle 入口起算（含平台已报价检查），并预留提交预算
+          const timeoutGuardEnabled = this._isOfferTimeoutGuardEnabled(order);
+          const singleOfferStartAt = timeoutGuardEnabled
+            ? orderHandleStartAt
+            : Date.now();
+          const offerDeadlineAt = singleOfferStartAt + offerHandleTimeout;
+          const submitReserveMs = timeoutGuardEnabled
+            ? this._getOfferSubmitReserveMs(offerHandleTimeout)
+            : 0;
+          const priceDeadlineAt = offerDeadlineAt - submitReserveMs;
           const timeoutFlag = { value: false };
+          let timeoutTimer = null;
           offerResult = await Promise.race([
             this.singleOffer({
               order,
               offerList: [], // 动态调价暂时不用先传空
               logger,
-              timeoutFlag
+              timeoutFlag,
+              deadlineAt: offerDeadlineAt,
+              priceDeadlineAt,
+              timeoutGuardEnabled
             }),
-            new Promise(resolve =>
-              setTimeout(() => {
-                timeoutFlag.value = true;
-                timeoutFlag.timeoutAt = Date.now();
-                logger.errorSave("订单报价处理超时");
-                resolve();
-              }, offerHandleTimeout)
-            )
+            new Promise(resolve => {
+              timeoutTimer = setTimeout(
+                () => {
+                  timeoutFlag.value = true;
+                  timeoutFlag.timeoutAt = Date.now();
+                  logger.errorSave("订单报价处理超时");
+                  resolve();
+                },
+                Math.max(0, offerDeadlineAt - Date.now())
+              );
+            })
           ]);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
           const singleOfferDurationMs = Date.now() - singleOfferStartAt;
           logger.infoSave("订单报价链路竞速结果", {
             order_number: order.order_number,
             总耗时ms: Date.now() - orderHandleStartAt,
             平台已报价检查耗时ms: platformCheckDurationMs,
             报价执行净耗时ms: singleOfferDurationMs,
+            超时治理: timeoutGuardEnabled ? "on" : "off",
+            提交预留ms: submitReserveMs,
             hasOfferResult: !!offerResult,
             hasSubmitResult: !!offerResult?.res,
             hasOfferRule: !!offerResult?.offerRule,
@@ -1164,6 +1261,12 @@ export default class BaseOfferQueue {
       logger.errorSave("订单执行报价异常", { error });
       logger.logUpload();
       console.error("订单执行报价异常", error);
+    } finally {
+      try {
+        gateLease?.release?.();
+      } catch (error) {
+        console.warn("释放应用级报价执行通道异常", error);
+      }
     }
   }
 
@@ -1174,7 +1277,15 @@ export default class BaseOfferQueue {
    * @param {Array} params.offerList - 报价列表（可选）
    * @returns {Promise<Object>} 报价结果
    */
-  async singleOffer({ order, offerList = [], logger, timeoutFlag }) {
+  async singleOffer({
+    order,
+    offerList = [],
+    logger,
+    timeoutFlag,
+    deadlineAt,
+    priceDeadlineAt,
+    timeoutGuardEnabled = false
+  }) {
     const log = logger ?? this.logger;
     let offerRule;
     // result 声明在 try 外，catch 块可访问（异常前若 getEndOfferPrice 已执行，result 可能有值）
@@ -1199,7 +1310,11 @@ export default class BaseOfferQueue {
 
       result = await offerExample.getEndOfferPrice({
         order,
-        offerList
+        offerList,
+        deadlineAt,
+        priceDeadlineAt,
+        timeoutFlag,
+        timeoutGuardEnabled
       });
 
       // 超时检查：getEndOfferPrice 耗时过长已超时，不再继续后续提交流程

@@ -1,0 +1,961 @@
+// 全系列会员价取价服务与分层缓存（2026-12-15 v4 目标设计）
+//
+// 职责：只缓存/返回各系列现有口径的 real_member_price（每票真实会员价），
+// 不缓存卡折扣后的 member_price/cost_price，也不缓存最终报价。
+// 规则匹配始终按当前规则实时执行，本模块只提供：
+// - L0：按原始订单内容缓存的 movieInfo 规范上下文（含规则需要的 show_type 等字段）
+// - L1：按规范上下文 + 票数 + 价格策略 + sessionId + 显式取价卡参数 缓存的 real_member_price
+//
+// 字典配置（svApi.queryDictList，60 秒刷新）：
+// 读取策略：首次/无缓存单飞请求且最多等 3s（超时/异常回退 off，失败短缓存 5s）；
+// 已有缓存过期后仅后台单飞刷新并立即返回旧配置（stale-while-revalidate），报价主路径不等字典接口。
+// - memberPriceCacheMode: off / observe / shadow / on（默认 off）
+//   off=旧逻辑；observe=只上报指标不读写缓存；shadow=实时取价+写缓存+影子比对；on=命中走缓存
+// - memberPriceCacheAppTypes: app_type 白名单（留空或 * = 全部）；mode=on 时无需列全 app
+// - memberPriceCacheApps: app_name 白名单（留空或 * = 该 app_type 全部）
+// - memberPriceCacheTtlMsByAppType: JSON map，L1 TTL（默认 {"*":90000}）
+// - memberPriceCacheContextTtlMsByAppType: JSON map，L0 TTL（默认 {"*":90000}）
+// - memberPriceCacheMaxSize: LRU 容量（默认 2000，上限 20000）
+// - memberPriceCacheContextVersion: 上下文契约版本，变化使旧缓存失效
+//
+// 硬约束：
+// - memberPriceRule=2（最多座位价）直接绕过缓存（不读不写不参与 shadow）
+// - L1 key 必含 sessionId；显式传卡（cardId/cardNo）必须入 key；未传卡时卡参数留空，仅用 sessionId
+// - 完整卡列表/卡折扣/手续费/券/最终报价不进入缓存
+// - 仅本设备渲染进程内存缓存，不跨设备共享；不写本地磁盘
+import svApi from "@/api/sv-api";
+import { enqueueMemberPriceVerifyMetric } from "@/common/core/memberPriceMetrics";
+
+const CACHE_MODES = ["off", "observe", "shadow", "on"];
+const DEFAULT_TTL_MS = 90 * 1000;
+const DEFAULT_CONTEXT_TTL_MS = 90 * 1000;
+const MIN_TTL_MS = 1000;
+const MAX_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_SIZE = 2000;
+const MAX_SIZE_LIMIT = 20000;
+const DICT_CACHE_TTL_MS = 60 * 1000;
+const DICT_FALLBACK_TTL_MS = 5 * 1000;
+const DICT_FETCH_TIMEOUT_MS = 3 * 1000;
+
+let _dictConfigCache = null;
+let _dictConfigInflight = null;
+// key -> { value, createdAt, appName, appType, kind }
+const _l1Cache = new Map();
+const _l0Cache = new Map();
+const _l1Inflight = new Map();
+const _l0Inflight = new Map();
+
+const _stats = {
+  l1Hits: 0,
+  l1Misses: 0,
+  l1Expired: 0,
+  l1Stores: 0,
+  l1Evictions: 0,
+  l1Invalidations: 0,
+  l0Hits: 0,
+  l0Misses: 0,
+  l0Expired: 0,
+  l0Stores: 0,
+  l0Evictions: 0,
+  l0Invalidations: 0,
+  shadowChecked: 0,
+  shadowSame: 0,
+  shadowDiff: 0,
+  l0ShadowSame: 0,
+  l0ShadowDiff: 0,
+  priceVerifySame: 0,
+  priceVerifyDiff: 0,
+  priceVerifySkipped: 0,
+  bypassedStrategy2: 0,
+  observeRequests: 0,
+  singleFlightJoined: 0
+};
+
+function parseStringList(raw) {
+  return String(raw ?? "")
+    .split(",")
+    .map(item => item.trim())
+    .filter(Boolean);
+}
+
+function normalizeTtl(value, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.min(Math.max(Math.floor(num), MIN_TTL_MS), MAX_TTL_MS);
+}
+
+function parseTtlMap(raw, fallbackTtl = DEFAULT_TTL_MS) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return { "*": fallbackTtl };
+  }
+  try {
+    let parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (typeof parsed === "number" || /^\d+$/.test(String(parsed).trim())) {
+      return { "*": normalizeTtl(parsed, fallbackTtl) };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { "*": fallbackTtl };
+    }
+    const result = {};
+    Object.entries(parsed).forEach(([key, value]) => {
+      const ttl = normalizeTtl(value, null);
+      if (ttl != null) result[key] = ttl;
+    });
+    if (result["*"] == null) result["*"] = fallbackTtl;
+    return result;
+  } catch (error) {
+    return { "*": fallbackTtl };
+  }
+}
+
+/**
+ * 解析字典配置（纯函数，便于单测）
+ * @param {Object} dictInfo
+ * @returns {{mode:string, appTypes:string[], apps:string[], ttlByAppType:Object, contextTtlByAppType:Object, maxSize:number, contextVersion:string}}
+ */
+export function resolveMemberPriceCacheConfig(dictInfo = {}) {
+  const rawMode = String(dictInfo?.memberPriceCacheMode ?? "off")
+    .trim()
+    .toLowerCase();
+  const mode = CACHE_MODES.includes(rawMode) ? rawMode : "off";
+  const appTypes = parseStringList(dictInfo?.memberPriceCacheAppTypes);
+  const apps = parseStringList(dictInfo?.memberPriceCacheApps);
+  const ttlByAppType = parseTtlMap(
+    dictInfo?.memberPriceCacheTtlMsByAppType,
+    DEFAULT_TTL_MS
+  );
+  const contextTtlByAppType = parseTtlMap(
+    dictInfo?.memberPriceCacheContextTtlMsByAppType,
+    DEFAULT_CONTEXT_TTL_MS
+  );
+  const rawMaxSize = Number(dictInfo?.memberPriceCacheMaxSize);
+  const maxSize =
+    Number.isFinite(rawMaxSize) && rawMaxSize >= 1
+      ? Math.min(Math.floor(rawMaxSize), MAX_SIZE_LIMIT)
+      : DEFAULT_MAX_SIZE;
+  const rawVersion = dictInfo?.memberPriceCacheContextVersion;
+  const contextVersion =
+    rawVersion === undefined ||
+    rawVersion === null ||
+    String(rawVersion).trim() === ""
+      ? "1"
+      : String(rawVersion).trim();
+  return {
+    mode,
+    appTypes,
+    apps,
+    ttlByAppType,
+    contextTtlByAppType,
+    maxSize,
+    contextVersion
+  };
+}
+
+function extractDictInfo(res) {
+  const list =
+    (Array.isArray(res?.data?.dictList) && res.data.dictList) ||
+    (Array.isArray(res?.dictList) && res.dictList) ||
+    null;
+  if (list) {
+    return Object.fromEntries(
+      list.map(item => [item.dict_type, item.dict_value])
+    );
+  }
+  if (res?.data && typeof res.data === "object" && !Array.isArray(res.data)) {
+    return res.data;
+  }
+  if (res && typeof res === "object" && !Array.isArray(res)) {
+    return res;
+  }
+  return {};
+}
+
+function withTimeout(promise, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("会员价缓存字典读取超时")),
+      timeoutMs
+    );
+    Promise.resolve(promise).then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
+ * 单飞刷新字典配置：3s 短超时，失败回退安全默认 off；所有并发调用共享同一个请求。
+ */
+function fetchMemberPriceCacheConfig() {
+  if (_dictConfigInflight) return _dictConfigInflight;
+  const pending = (async () => {
+    let dictInfo = {};
+    let ok = false;
+    try {
+      const res = await withTimeout(
+        svApi.queryDictList(),
+        DICT_FETCH_TIMEOUT_MS
+      );
+      dictInfo = extractDictInfo(res);
+      ok = true;
+    } catch (error) {
+      dictInfo = {};
+    }
+    const data = resolveMemberPriceCacheConfig(dictInfo);
+    _dictConfigCache = { data, fetchedAt: Date.now(), fallback: !ok };
+    return data;
+  })();
+  _dictConfigInflight = pending;
+  return pending.finally(() => {
+    if (_dictConfigInflight === pending) _dictConfigInflight = null;
+  });
+}
+
+/**
+ * 读取字典配置：
+ * - 首次调用/无缓存：单飞请求，最多等 3s，超时/异常回退安全 off 并短缓存 5s；
+ * - 已有缓存（含过期）：立即返回旧配置，过期后仅后台单飞刷新，报价主路径不等待字典接口；
+ * - 失败后后台刷新同样受 3s 超时+单飞保护，不会打爆后端。
+ */
+export async function getMemberPriceCacheConfig() {
+  const now = Date.now();
+  if (_dictConfigCache) {
+    const age = now - _dictConfigCache.fetchedAt;
+    const freshTtl = _dictConfigCache.fallback
+      ? DICT_FALLBACK_TTL_MS
+      : DICT_CACHE_TTL_MS;
+    if (age < freshTtl) return _dictConfigCache.data;
+    // stale-while-revalidate：先返回旧配置，后台单飞刷新（不阻塞报价）
+    fetchMemberPriceCacheConfig().catch(() => {});
+    return _dictConfigCache.data;
+  }
+  return await fetchMemberPriceCacheConfig();
+}
+
+/**
+ * 清除字典配置缓存（供单测/手动刷新）
+ */
+export function clearMemberPriceCacheConfigCache() {
+  _dictConfigCache = null;
+  _dictConfigInflight = null;
+}
+
+function matchList(list, value) {
+  if (!list || !list.length) return true;
+  return list.includes("*") || list.includes(value);
+}
+
+/**
+ * app_type 与 app_name 两级白名单都命中才启用；留空或 * 表示全部
+ */
+export function isMemberPriceCacheAppEnabled(config, appType, appName) {
+  if (!config) return false;
+  return matchList(config.appTypes, appType) && matchList(config.apps, appName);
+}
+
+/**
+ * memberPriceRule=2（最多座位价）直接不用缓存
+ */
+export function isMemberPriceCacheBypassed({ pricePolicy } = {}) {
+  return String(pricePolicy ?? "").trim() === "2";
+}
+
+export function getMemberPriceCacheTtl(config, appType, kind = "l1") {
+  const map =
+    kind === "l0" ? config?.contextTtlByAppType : config?.ttlByAppType;
+  const raw = map?.[appType] ?? map?.["*"];
+  return normalizeTtl(
+    raw,
+    kind === "l0" ? DEFAULT_CONTEXT_TTL_MS : DEFAULT_TTL_MS
+  );
+}
+
+function normalizeKeyPart(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\|/g, "/");
+}
+
+function pickFirst(...values) {
+  for (const value of values) {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      return value;
+    }
+  }
+  return "";
+}
+
+function normalizeDay(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  const match = text.match(/^(\d{4}[-/]\d{1,2}[-/]\d{1,2})/);
+  return match ? match[1].replace(/\//g, "-") : text.slice(0, 10);
+}
+
+function extractL1Context(input = {}) {
+  const context = input.context || {};
+  const movieInfo = input.movieInfo || {};
+  const order = input.order || {};
+  const cinemaId = pickFirst(
+    context.cinemaId,
+    movieInfo.cinemaId,
+    movieInfo.cinema_id,
+    movieInfo.cinemaCode,
+    movieInfo.cinema_code,
+    movieInfo.cinemaLinkId,
+    movieInfo.storeId,
+    order.cinema_code,
+    order.cinema_code
+  );
+  const filmId = pickFirst(
+    context.filmId,
+    movieInfo.filmId,
+    movieInfo.film_id,
+    movieInfo.filmUniqueId,
+    movieInfo.filmCode,
+    movieInfo.short_code,
+    order.film_name
+  );
+  const scheduleId = pickFirst(
+    context.scheduleId,
+    context.showId,
+    movieInfo.scheduleId,
+    movieInfo.schedule_id,
+    movieInfo.showId,
+    movieInfo.show_id,
+    movieInfo.showtimeId,
+    movieInfo.session_id,
+    movieInfo.scheduleKey,
+    order.show_time
+  );
+  const hallId = pickFirst(
+    context.hallId,
+    movieInfo.hallId,
+    movieInfo.hall_id,
+    movieInfo.hallName,
+    movieInfo.hall_name,
+    order.hall_name
+  );
+  const showTime = pickFirst(
+    context.showTime,
+    movieInfo.showTime,
+    movieInfo.show_time,
+    movieInfo.showDateTime,
+    order.show_time
+  );
+  const hallName = pickFirst(
+    context.hallName,
+    movieInfo.hallName,
+    movieInfo.hall_name,
+    order.hall_name
+  );
+  return {
+    cinemaId,
+    filmId,
+    scheduleId,
+    hallId,
+    showTime,
+    hallName
+  };
+}
+
+/**
+ * L1 key：维度顺序固定；显式卡参数进 key；未传卡时 cardParam 留空、仅 sessionId 区分。
+ * 注意：不接收、不拼接 cardList/card_discount/fee/memberCostPrice 等下游成本字段。
+ */
+export function buildMemberPriceCacheKey(input = {}) {
+  const context = extractL1Context(input);
+  const areaInfo =
+    input.areaInfo === undefined || input.areaInfo === null
+      ? ""
+      : typeof input.areaInfo === "string"
+        ? input.areaInfo
+        : JSON.stringify(input.areaInfo);
+  return [
+    normalizeKeyPart(input.appType),
+    normalizeKeyPart(input.appName),
+    normalizeKeyPart(context.cinemaId),
+    normalizeKeyPart(context.filmId),
+    normalizeKeyPart(context.scheduleId),
+    normalizeKeyPart(context.hallId),
+    normalizeKeyPart(context.showTime),
+    normalizeKeyPart(context.hallName),
+    normalizeKeyPart(input.ticketNum ?? input.order?.ticket_num ?? ""),
+    normalizeKeyPart(input.pricePolicy),
+    normalizeKeyPart(input.sessionId),
+    normalizeKeyPart(input.cardParam),
+    normalizeKeyPart(areaInfo),
+    normalizeKeyPart(input.day ?? normalizeDay(input.order?.show_time)),
+    normalizeKeyPart(input.contextVersion)
+  ].join("|");
+}
+
+/**
+ * L0 key：规范化原始订单内容（不依赖已经解析出的 movieInfo），用于在 getMovieInfo 之前命中上下文缓存。
+ */
+export function buildMemberPriceContextKey(input = {}) {
+  const order = input.order || {};
+  return [
+    normalizeKeyPart(input.appType),
+    normalizeKeyPart(input.appName),
+    normalizeKeyPart(input.contextVersion),
+    normalizeKeyPart(order.city_name),
+    normalizeKeyPart(order.cinema_code),
+    normalizeKeyPart(order.cinema_name),
+    normalizeKeyPart(order.ticket_num),
+    normalizeKeyPart(order.film_name),
+    normalizeKeyPart(order.show_time),
+    normalizeKeyPart(order.hall_name),
+    normalizeKeyPart(input.sessionId),
+    normalizeKeyPart(order.need_unsplit_login ? 1 : 0),
+    normalizeKeyPart(input.extra)
+  ].join("|");
+}
+
+function isPositivePrice(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0;
+}
+
+function cloneValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch (error) {
+    return value;
+  }
+}
+
+function readCache(cache, key, ttlMs, statsPrefix) {
+  const entry = cache.get(key);
+  if (!entry) return { found: false, value: undefined };
+  if (Date.now() - entry.createdAt > ttlMs) {
+    cache.delete(key);
+    _stats[`${statsPrefix}Expired`]++;
+    return { found: false, value: undefined };
+  }
+  // 简单 LRU：命中后移到末尾
+  cache.delete(key);
+  cache.set(key, entry);
+  return { found: true, value: entry.value };
+}
+
+function writeCache(cache, key, entry, maxSize, statsPrefix) {
+  if (cache.has(key)) cache.delete(key);
+  while (cache.size >= maxSize) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+    _stats[`${statsPrefix}Evictions`]++;
+  }
+  cache.set(key, entry);
+  _stats[`${statsPrefix}Stores`]++;
+}
+
+function safeLog(logger, method, message, info) {
+  try {
+    if (logger && typeof logger[method] === "function") {
+      logger[method](message, info);
+    }
+  } catch (error) {
+    // 日志失败不影响取价
+  }
+}
+
+/**
+ * 获取真实会员价（每票），带 L1 缓存/影子/observe。
+ * loader 必须只返回真实会员价（real_member_price，每票），不能返回卡折扣后的成本价或最终报价。
+ * 失败/空值/负数不写缓存；异常原样抛回给调用方处理。
+ */
+export async function getOrFetchMemberPrice(input = {}) {
+  const {
+    appType,
+    appName,
+    order,
+    movieInfo,
+    ticketNum,
+    pricePolicy,
+    sessionId,
+    cardParam,
+    areaInfo,
+    day,
+    platName,
+    loader,
+    shouldCache,
+    onResult,
+    logger
+  } = input;
+  const notifyResult = info => {
+    try {
+      if (typeof onResult === "function") onResult(info);
+    } catch (error) {
+      // 结果回调失败不影响取价
+    }
+  };
+
+  if (isMemberPriceCacheBypassed({ pricePolicy })) {
+    _stats.bypassedStrategy2++;
+    notifyResult({ source: "bypassed", hit: false });
+    return loader();
+  }
+
+  const config = await getMemberPriceCacheConfig();
+  if (
+    config.mode === "off" ||
+    !isMemberPriceCacheAppEnabled(config, appType, appName)
+  ) {
+    notifyResult({ source: "live", hit: false, mode: config.mode });
+    return loader();
+  }
+
+  const key = buildMemberPriceCacheKey({
+    appType,
+    appName,
+    order,
+    movieInfo,
+    ticketNum,
+    pricePolicy,
+    sessionId,
+    cardParam,
+    areaInfo,
+    day,
+    contextVersion: config.contextVersion
+  });
+  const ttlMs = getMemberPriceCacheTtl(config, appType, "l1");
+
+  if (config.mode === "observe") {
+    _stats.observeRequests++;
+    notifyResult({ source: "observe", hit: false, mode: "observe" });
+    return loader();
+  }
+
+  if (config.mode === "shadow") {
+    const cached = readCache(_l1Cache, key, ttlMs, "l1");
+    if (!cached.found) _stats.l1Misses++;
+    const live = await loader();
+    let shadowSame = null;
+    if (
+      cached.found &&
+      isPositivePrice(cached.value) &&
+      isPositivePrice(live)
+    ) {
+      _stats.shadowChecked++;
+      const same = Math.abs(Number(cached.value) - Number(live)) < 0.005;
+      shadowSame = same;
+      if (same) {
+        _stats.shadowSame++;
+        safeLog(logger, "infoSave", "会员价缓存影子一致", {
+          app_type: appType,
+          app_name: appName,
+          cachedRealMemberPrice: cached.value,
+          liveRealMemberPrice: live
+        });
+      } else {
+        _stats.shadowDiff++;
+        safeLog(logger, "warnSave", "会员价缓存影子不一致", {
+          app_type: appType,
+          app_name: appName,
+          cachedRealMemberPrice: cached.value,
+          liveRealMemberPrice: live,
+          pricePolicy,
+          sessionPresent: !!sessionId,
+          cardParamMode: cardParam ? "card" : "none"
+        });
+      }
+      enqueueMemberPriceVerifyMetric({
+        app_type: appType,
+        app_name: appName,
+        plat_name: platName || order?.plat_name || "",
+        order_number: order?.order_number || "",
+        verify_type: "shadow",
+        member_price_rule: pricePolicy ?? "",
+        quoted_real_member_price: Number(cached.value),
+        actual_real_member_price: Number(live),
+        ticket_num: ticketNum ?? order?.ticket_num ?? null,
+        result: same ? "same" : "diff",
+        context_same: 1,
+        cache_invalidated: 0,
+        invalidated_count: 0
+      });
+    }
+    notifyResult({
+      source: "shadow",
+      hit: cached.found,
+      same: shadowSame,
+      mode: "shadow"
+    });
+    if (
+      isPositivePrice(live) &&
+      (typeof shouldCache !== "function" || shouldCache(live))
+    ) {
+      writeCache(
+        _l1Cache,
+        key,
+        {
+          value: Number(live),
+          createdAt: Date.now(),
+          appName,
+          appType,
+          kind: "l1"
+        },
+        config.maxSize,
+        "l1"
+      );
+    }
+    return live;
+  }
+
+  // mode === "on"
+  const cached = readCache(_l1Cache, key, ttlMs, "l1");
+  if (cached.found) {
+    _stats.l1Hits++;
+    notifyResult({ source: "cache", hit: true, mode: "on" });
+    return Number(cached.value);
+  }
+  _stats.l1Misses++;
+
+  const inflight = _l1Inflight.get(key);
+  if (inflight) {
+    _stats.singleFlightJoined++;
+    notifyResult({ source: "shared", hit: true, mode: "on" });
+    return await inflight;
+  }
+  const pending = Promise.resolve()
+    .then(loader)
+    .then(live => {
+      notifyResult({ source: "live", hit: false, mode: "on" });
+      if (
+        isPositivePrice(live) &&
+        (typeof shouldCache !== "function" || shouldCache(live))
+      ) {
+        writeCache(
+          _l1Cache,
+          key,
+          {
+            value: Number(live),
+            createdAt: Date.now(),
+            appName,
+            appType,
+            kind: "l1"
+          },
+          config.maxSize,
+          "l1"
+        );
+      }
+      return live;
+    })
+    .finally(() => {
+      if (_l1Inflight.get(key) === pending) _l1Inflight.delete(key);
+    });
+  _l1Inflight.set(key, pending);
+  return await pending;
+}
+
+/**
+ * L0 统一上下文缓存：缓存 movieInfo（含规则匹配需要的 show_type/filmVersion 等字段）。
+ * on：命中直接返回 deep clone；shadow：始终实时取价并写缓存、比对；observe/off：不读写。
+ */
+export async function getOrFetchMovieInfoContext(input = {}) {
+  const {
+    appType,
+    appName,
+    order,
+    sessionId,
+    extra = "",
+    loader,
+    logger,
+    onSource
+  } = input;
+  const notifySource = source => {
+    try {
+      if (typeof onSource === "function") onSource(source);
+    } catch (error) {
+      // 来源回调仅用于调用方感知是否命中缓存，失败不影响取价
+    }
+  };
+  const config = await getMemberPriceCacheConfig();
+  if (
+    config.mode === "off" ||
+    config.mode === "observe" ||
+    !isMemberPriceCacheAppEnabled(config, appType, appName)
+  ) {
+    const live = await loader();
+    notifySource(config.mode === "observe" ? "observe" : "live");
+    return live;
+  }
+
+  const key = buildMemberPriceContextKey({
+    appType,
+    appName,
+    order,
+    sessionId,
+    extra,
+    contextVersion: config.contextVersion
+  });
+  const ttlMs = getMemberPriceCacheTtl(config, appType, "l0");
+
+  if (config.mode === "shadow") {
+    const cached = readCache(_l0Cache, key, ttlMs, "l0");
+    if (!cached.found) _stats.l0Misses++;
+    const live = await loader();
+    if (
+      cached.found &&
+      live &&
+      typeof live === "object" &&
+      !live.filmTypeCheckFail
+    ) {
+      _stats.shadowChecked++;
+      const same = JSON.stringify(cached.value) === JSON.stringify(live);
+      if (same) {
+        _stats.l0ShadowSame++;
+        safeLog(logger, "infoSave", "会员价上下文缓存影子一致", {
+          app_type: appType,
+          app_name: appName
+        });
+      } else {
+        _stats.l0ShadowDiff++;
+        safeLog(logger, "warnSave", "会员价上下文缓存影子不一致", {
+          app_type: appType,
+          app_name: appName
+        });
+      }
+    }
+    if (live && typeof live === "object" && !live.filmTypeCheckFail) {
+      writeCache(
+        _l0Cache,
+        key,
+        {
+          value: cloneValue(live),
+          createdAt: Date.now(),
+          appName,
+          appType,
+          kind: "l0"
+        },
+        config.maxSize,
+        "l0"
+      );
+    }
+    notifySource("shadow-live");
+    return live;
+  }
+
+  // mode === "on"
+  const cached = readCache(_l0Cache, key, ttlMs, "l0");
+  if (cached.found) {
+    _stats.l0Hits++;
+    notifySource("cache");
+    return cloneValue(cached.value);
+  }
+  _stats.l0Misses++;
+
+  const inflight = _l0Inflight.get(key);
+  if (inflight) {
+    _stats.singleFlightJoined++;
+    const shared = await inflight;
+    notifySource("cache");
+    return cloneValue(shared);
+  }
+  const pending = Promise.resolve()
+    .then(loader)
+    .then(live => {
+      if (live && typeof live === "object" && !live.filmTypeCheckFail) {
+        writeCache(
+          _l0Cache,
+          key,
+          {
+            value: cloneValue(live),
+            createdAt: Date.now(),
+            appName,
+            appType,
+            kind: "l0"
+          },
+          config.maxSize,
+          "l0"
+        );
+      }
+      return live;
+    })
+    .finally(() => {
+      if (_l0Inflight.get(key) === pending) _l0Inflight.delete(key);
+    });
+  _l0Inflight.set(key, pending);
+  const live = await pending;
+  notifySource("live");
+  return cloneValue(live);
+}
+
+/**
+ * 失效缓存（本设备出票成功/出票价格核对不一致/手动清空调用）
+ * 传 appName/appType 时只清对应条目；都不传清空全部。
+ */
+export function invalidateMemberPriceCache({ appName, appType } = {}) {
+  const matchEntry = entry =>
+    (!appName && !appType) ||
+    (appName && entry?.appName === appName) ||
+    (appType && entry?.appType === appType);
+  let removedL1 = 0;
+  let removedL0 = 0;
+  for (const [key, entry] of _l1Cache.entries()) {
+    if (matchEntry(entry)) {
+      _l1Cache.delete(key);
+      removedL1++;
+    }
+  }
+  for (const [key, entry] of _l0Cache.entries()) {
+    if (matchEntry(entry)) {
+      _l0Cache.delete(key);
+      removedL0++;
+    }
+  }
+  _stats.l1Invalidations += removedL1;
+  _stats.l0Invalidations += removedL0;
+  return { removedL1, removedL0 };
+}
+
+/**
+ * 诊断统计（供日志/单测；刷新页面后清零）
+ */
+export function getMemberPriceCacheStats() {
+  return {
+    ..._stats,
+    l1Size: _l1Cache.size,
+    l0Size: _l0Cache.size,
+    l1Inflight: _l1Inflight.size,
+    l0Inflight: _l0Inflight.size
+  };
+}
+
+/**
+ * 出票阶段真实会员价核对（real_member_price 口径）：
+ * 一致/上下文不同/不一致均只记录；同口径不一致立即失效该 app 的会员价缓存。
+ */
+export function verifyMemberPriceAtTicket({
+  appName,
+  appType = "",
+  quotedBasePrice,
+  actualTotalPrice,
+  ticketNum,
+  logger,
+  context = {}
+} = {}) {
+  const quoted = Number(quotedBasePrice);
+  const total = Number(actualTotalPrice);
+  const num = Number(ticketNum);
+  if (!Number.isFinite(quoted) || quoted <= 0) {
+    return { checked: false, reason: "no_quoted_member_price" };
+  }
+  if (
+    !Number.isFinite(total) ||
+    total <= 0 ||
+    !Number.isFinite(num) ||
+    num <= 0
+  ) {
+    _stats.priceVerifySkipped++;
+    safeLog(logger, "infoSave", "出票价格核对跳过", {
+      ...context,
+      app_name: appName,
+      quotedBasePrice: quoted,
+      actualTotalPrice,
+      ticketNum
+    });
+    enqueueMemberPriceVerifyMetric({
+      app_type: appType,
+      app_name: appName,
+      plat_name: context?.plat_name || "",
+      order_number: context?.order_number || "",
+      verify_type: "ticket",
+      member_price_rule: context?.member_price_rule ?? "",
+      quoted_real_member_price: quoted,
+      actual_real_member_price: null,
+      ticket_num: num,
+      result: "skipped",
+      context_same: 1,
+      cache_invalidated: 0,
+      invalidated_count: 0
+    });
+    return { checked: false, reason: "no_actual_price" };
+  }
+  const actualBasePrice = total / num;
+  const same = Math.abs(quoted - actualBasePrice) < 0.005;
+  const logInfo = {
+    ...context,
+    app_name: appName,
+    quotedBasePrice: quoted,
+    actualBasePrice,
+    actualTotalPrice: total,
+    ticket_num: num
+  };
+  if (same) {
+    _stats.priceVerifySame++;
+    safeLog(logger, "infoSave", "出票价格核对一致", logInfo);
+    enqueueMemberPriceVerifyMetric({
+      app_type: appType,
+      app_name: appName,
+      plat_name: context?.plat_name || "",
+      order_number: context?.order_number || "",
+      verify_type: "ticket",
+      member_price_rule: context?.member_price_rule ?? "",
+      quoted_real_member_price: quoted,
+      actual_real_member_price: actualBasePrice,
+      ticket_num: num,
+      result: "same",
+      context_same: 1,
+      cache_invalidated: 0,
+      invalidated_count: 0
+    });
+    return { checked: true, same: true, invalidated: 0 };
+  }
+  _stats.priceVerifyDiff++;
+  safeLog(logger, "warnSave", "出票价格核对不一致", logInfo);
+  const invalidated = invalidateMemberPriceCache({ appName });
+  enqueueMemberPriceVerifyMetric({
+    app_type: appType,
+    app_name: appName,
+    plat_name: context?.plat_name || "",
+    order_number: context?.order_number || "",
+    verify_type: "ticket",
+    member_price_rule: context?.member_price_rule ?? "",
+    quoted_real_member_price: quoted,
+    actual_real_member_price: actualBasePrice,
+    ticket_num: num,
+    result: "diff",
+    context_same: 1,
+    cache_invalidated: 1,
+    invalidated_count:
+      typeof invalidated === "object"
+        ? (invalidated?.removedL1 || 0) + (invalidated?.removedL0 || 0)
+        : Number(invalidated) || 0
+  });
+  safeLog(logger, "warnSave", "会员价缓存因出票价格不一致立即失效", {
+    ...logInfo,
+    removed: invalidated
+  });
+  return {
+    checked: true,
+    same: false,
+    invalidated,
+    quotedBasePrice: quoted,
+    actualBasePrice
+  };
+}
+
+/**
+ * 重置全部状态/统计/字典缓存（供单测/手动恢复）
+ */
+export function resetMemberPriceCacheState() {
+  _l1Cache.clear();
+  _l0Cache.clear();
+  _l1Inflight.clear();
+  _l0Inflight.clear();
+  _dictConfigCache = null;
+  Object.keys(_stats).forEach(key => {
+    _stats[key] = 0;
+  });
+}

@@ -20,6 +20,9 @@ const queryDictListPage = params =>
   axios.get("/svpi/dictRecord/query", { params });
 // 新增字典
 const addDictRecord = params => axios.post("/svpi/dictRecord/add", params);
+// 上报会员价缓存/价格核对分析埋点（批量，异步不阻塞报价）
+const addOfferMetrics = params =>
+  axios.post("/svpi/offerMetric/add", params, { timeout: 8000 });
 // 修改字典
 const updateDictRecord = params =>
   axios.post("/svpi/dictRecord/update", params);
@@ -372,6 +375,7 @@ const svApi = {
   queryDealOfferList,
   queryOfferInfo,
   addOfferRecord,
+  addOfferMetrics,
   updateOfferRecord,
   getCachedThirdPartyIds,
   queryTicketList,

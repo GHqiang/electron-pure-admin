@@ -114,7 +114,9 @@ class getLmaOfferPrice extends BaseOfferPrice {
       let filmTypeFlag = matchRuleList.some(item => !!item?.film_type?.length);
 
       // 获取电影放映信息以匹配电影格式
-      let movieInfo = await this.cinemaManage.getMovieInfo(order);
+      let movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.cinemaManage.getMovieInfo(order)
+      );
       if (!movieInfo) {
         this.logger.infoSave(
           "报价规则匹配电影格式时获取当前场次电影信息失败，直接不报"
@@ -673,7 +675,9 @@ class getLmaOfferPrice extends BaseOfferPrice {
       // 获取当前场次电影信息，防止接口重复掉
       let movieInfo = movieData;
       if (!movieData) {
-        movieInfo = await this.cinemaManage.getMovieInfo(order);
+        movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+          this.cinemaManage.getMovieInfo(order)
+        );
       }
       console.log("待报价订单当前场次电影相关信息", movieInfo);
       if (!movieInfo) {
@@ -690,88 +694,111 @@ class getLmaOfferPrice extends BaseOfferPrice {
       member_price = member_price?.replace("￥", "");
       nonmember_price = nonmember_price?.replace("￥", "");
 
-      if (show_id) {
-        // 报价时获取座位布局不需要token，但seatManage的方法需要，传空字符串
-        const seatInfo = await this.seatManage.getSeatLayout({
-          cinema_id,
-          show_id,
-          lmaToken: ""
-        });
-        if (!seatInfo || seatInfo.error || !seatInfo.label_arr) return null;
-        // seatManage返回的格式是 { seatData, label_arr, short_code, soldOut }
-        const { label_arr: area_price, soldOut } = seatInfo;
-        this.logger.infoSave("获取座位布局相关信息", {
-          area_price,
-          soldOut
-        });
-
-        // 售罄场景：LMA 返回 code=0 但实际座位已售罄，直接放弃本次报价，不走会员价也不走固定价
-        if (soldOut) {
-          this.logger.infoSave("当前场次座位已售罄，直接放弃本次报价", {
-            cinema_id,
-            show_id
-          });
-          return -2;
-        }
-
-        // 过滤出真正含价格的分区（排除 sold/chose/0 等默认标签，price 为空或非数字的剔除）
-        const pricedAreas =
-          area_price?.filter(
-            item =>
-              item.price !== "" &&
-              item.price != null &&
-              !isNaN(Number(item.price))
-          ) || [];
-        if (pricedAreas.length) {
-          // 座位分区从高到低排序，取最高价
-          let bigPrice = pricedAreas.sort(
-            (a, b) => Number(b.price) - Number(a.price)
-          )[0].price;
-          this.logger.warnSave("取座位分区最高价和会员价的最大值当会员价", {
-            member_price,
-            bigPrice
-          });
-          member_price = Math.max(member_price, Number(bigPrice));
-        } else {
-          // 无有效价格分区（疑似 LMA 限流降级/未登录降级返回默认标签），不报价并通知开发排查
-          this.logger.errorSave("座位布局无有效价格分区，放弃本次报价", {
-            area_price,
-            cinema_id,
-            show_id,
-            member_price,
-            nonmember_price
-          });
-          try {
-            await sendWxPusherMessage({
-              msgType: 9,
-              transferTip: `卢米埃获取座位布局无有效价格分区（疑似限流降级），请及时排查。影院:${app_name} 场次:${show_id} 单号:${order?.order_number || "-"} 时间:${getCurrentTime()}`
+      const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: "",
+        sessionId: this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          let price = member_price;
+          if (show_id) {
+            // 报价时获取座位布局不需要token，但seatManage的方法需要，传空字符串
+            const seatInfo = await this.seatManage.getSeatLayout({
+              cinema_id,
+              show_id,
+              lmaToken: ""
             });
-          } catch (err) {
-            this.logger.errorSave("无价格分区告警发送失败", {
-              error: formatErrInfo(err)
+            if (!seatInfo || seatInfo.error || !seatInfo.label_arr) return null;
+            // seatManage返回的格式是 { seatData, label_arr, short_code, soldOut }
+            const { label_arr: area_price, soldOut } = seatInfo;
+            this.logger.infoSave("获取座位布局相关信息", {
+              area_price,
+              soldOut
             });
+
+            // 售罄场景：LMA 返回 code=0 但实际座位已售罄，直接放弃本次报价，不走会员价也不走固定价
+            if (soldOut) {
+              this.logger.infoSave("当前场次座位已售罄，直接放弃本次报价", {
+                cinema_id,
+                show_id
+              });
+              return -2;
+            }
+
+            // 过滤出真正含价格的分区（排除 sold/chose/0 等默认标签，price 为空或非数字的剔除）
+            const pricedAreas =
+              area_price?.filter(
+                item =>
+                  item.price !== "" &&
+                  item.price != null &&
+                  !isNaN(Number(item.price))
+              ) || [];
+            if (pricedAreas.length) {
+              // 座位分区从高到低排序，取最高价
+              let bigPrice = pricedAreas.sort(
+                (a, b) => Number(b.price) - Number(a.price)
+              )[0].price;
+              this.logger.warnSave("取座位分区最高价和会员价的最大值当会员价", {
+                member_price,
+                bigPrice
+              });
+              price = Math.max(price, Number(bigPrice));
+            } else {
+              // 无有效价格分区（疑似 LMA 限流降级/未登录降级返回默认标签），不报价并通知开发排查
+              this.logger.errorSave("座位布局无有效价格分区，放弃本次报价", {
+                area_price,
+                cinema_id,
+                show_id,
+                member_price,
+                nonmember_price
+              });
+              try {
+                await sendWxPusherMessage({
+                  msgType: 9,
+                  transferTip: `卢米埃获取座位布局无有效价格分区（疑似限流降级），请及时排查。影院:${app_name} 场次:${show_id} 单号:${order?.order_number || "-"} 时间:${getCurrentTime()}`
+                });
+              } catch (err) {
+                this.logger.errorSave("无价格分区告警发送失败", {
+                  error: formatErrInfo(err)
+                });
+              }
+              return null;
+            }
           }
-          return null;
+
+          // 服务费已包含在会员价里面了
+          console.log("获取会员价", price);
+          if (price <= 0 && nonmember_price) {
+            this.logger.warnSave(
+              "获取会员价时由于会员价不存在拿非会员价当会员价",
+              {
+                nonmember_price
+              }
+            );
+            price = Number(nonmember_price);
+          }
+
+          // 会员价为0
+          if (price === 0) {
+            this.logger.errorSave("获取会员价为0", {
+              member_price,
+              nonmember_price
+            });
+            return null;
+          }
+          return Number(price);
         }
-      }
-
-      // 服务费已包含在会员价里面了
-      console.log("获取会员价", member_price);
-      if (member_price <= 0 && nonmember_price) {
-        this.logger.warnSave("获取会员价时由于会员价不存在拿非会员价当会员价", {
-          nonmember_price
-        });
-        member_price = Number(nonmember_price);
-      }
-
-      // 会员价为0
-      if (member_price === 0) {
-        this.logger.errorSave("获取会员价为0", {
-          member_price,
-          nonmember_price
-        });
+      });
+      if (realMemberPrice === -2) return -2;
+      if (
+        realMemberPrice === null ||
+        realMemberPrice === undefined ||
+        Number(realMemberPrice) <= 0
+      ) {
         return null;
       }
+      member_price = Number(realMemberPrice);
 
       if (member_price > 0) {
         const cardRes = await svApi.queryCardList({

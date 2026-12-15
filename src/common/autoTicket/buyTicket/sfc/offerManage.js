@@ -133,7 +133,9 @@ class getSfcOfferPrice extends BaseOfferPrice {
       let movieInfo, filmType;
 
       // 获取电影放映信息以匹配电影格式
-      movieInfo = await this.cinemaManage.getMovieInfo(order);
+      movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.cinemaManage.getMovieInfo(order)
+      );
       if (!movieInfo) {
         this.logger.infoSave(
           "报价规则匹配时获取当前场次电影信息失败，直接不报"
@@ -723,7 +725,9 @@ class getSfcOfferPrice extends BaseOfferPrice {
       // 获取当前场次电影信息，防止接口重复掉
       let movieInfo = movieData;
       if (!movieData) {
-        movieInfo = await this.cinemaManage.getMovieInfo(order);
+        movieInfo = await this.fetchMovieInfoWithContextCache(order, () => {
+          return this.cinemaManage.getMovieInfo(order);
+        });
       }
       console.log("待报价订单当前场次电影相关信息", movieInfo);
       if (!movieInfo) {
@@ -732,62 +736,85 @@ class getSfcOfferPrice extends BaseOfferPrice {
       }
       let { member_price, nonmember_price, city_id, cinema_id, show_id } =
         movieInfo;
-      if (show_id) {
-        const seatInfo = await this.seatManage.getSeatLayout({
-          city_id,
-          cinema_id,
-          show_id,
-          session_id: "" // 报价时不需要session_id
-        });
-        if (!seatInfo || seatInfo.error) return -3;
-        let { promo_num, area_price, seatData } = seatInfo;
-        this.logger.infoSave("获取座位布局相关信息", {
-          area_price,
-          promo_num
-        });
-        if (promo_num && promo_num < +ticket_num) {
-          this.logger.errorSave("促销票数低于订单票数", {
-            promo_num,
-            ticket_num
-          });
-          return null;
-        }
-        let bigPrice, maxSeatPrice, mostSeatPrice;
-        if (area_price?.length) {
-          // 座位分区从高到低排序
-          let areaList = area_price.sort((a, b) => b.price - a.price);
-          // 默认取最高价
-          maxSeatPrice = areaList[0].price;
-          bigPrice = maxSeatPrice;
-          // 获取最多座位价格
-          mostSeatPrice = this.getMostSeatPrice(seatData, areaList);
-          if (minAddAmountRule?.memberPriceRule == "2") {
-            bigPrice = mostSeatPrice;
-            this.logger.infoSave("报价规则从最多座位价格获取会员价", {
-              mostSeatPrice
+      const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: minAddAmountRule?.memberPriceRule,
+        sessionId: this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          let price = member_price;
+          if (show_id) {
+            const seatInfo = await this.seatManage.getSeatLayout({
+              city_id,
+              cinema_id,
+              show_id,
+              session_id: "" // 报价时不需要session_id
             });
+            if (!seatInfo || seatInfo.error) return -3;
+            let { promo_num, area_price, seatData } = seatInfo;
+            this.logger.infoSave("获取座位布局相关信息", {
+              area_price,
+              promo_num
+            });
+            if (promo_num && promo_num < +ticket_num) {
+              this.logger.errorSave("促销票数低于订单票数", {
+                promo_num,
+                ticket_num
+              });
+              return null;
+            }
+            let bigPrice, maxSeatPrice, mostSeatPrice;
+            if (area_price?.length) {
+              // 座位分区从高到低排序
+              let areaList = area_price.sort((a, b) => b.price - a.price);
+              // 默认取最高价
+              maxSeatPrice = areaList[0].price;
+              bigPrice = maxSeatPrice;
+              // 获取最多座位价格
+              mostSeatPrice = this.getMostSeatPrice(seatData, areaList);
+              if (minAddAmountRule?.memberPriceRule == "2") {
+                bigPrice = mostSeatPrice;
+                this.logger.infoSave("报价规则从最多座位价格获取会员价", {
+                  mostSeatPrice
+                });
+              }
+              this.logger.infoSave("取座位价格和会员价的最大值当会员价", {
+                member_price,
+                bigPrice
+              });
+              price = Math.max(price, bigPrice);
+            }
           }
-          this.logger.infoSave("取座位价格和会员价的最大值当会员价", {
-            member_price,
-            bigPrice
-          });
-          member_price = Math.max(member_price, bigPrice);
+          console.log("获取会员价", price);
+          if (price <= 0 && nonmember_price) {
+            this.logger.warnSave(
+              "获取会员价时由于会员价不存在拿非会员价当会员价",
+              {
+                nonmember_price: "非会员价：" + nonmember_price
+              }
+            );
+            price = Number(nonmember_price);
+          }
+          if (price === 0) {
+            this.logger.errorSave("获取会员价为0", {
+              member_price,
+              nonmember_price
+            });
+            return null;
+          }
+          return Number(price);
         }
-      }
-      console.log("获取会员价", member_price);
-      if (member_price <= 0 && nonmember_price) {
-        this.logger.warnSave("获取会员价时由于会员价不存在拿非会员价当会员价", {
-          nonmember_price: "非会员价：" + nonmember_price
-        });
-        member_price = Number(nonmember_price);
-      }
-      if (member_price === 0) {
-        this.logger.errorSave("获取会员价为0", {
-          member_price,
-          nonmember_price
-        });
+      });
+      if (realMemberPrice === -3) return -3;
+      if (
+        realMemberPrice === null ||
+        realMemberPrice === undefined ||
+        Number(realMemberPrice) <= 0
+      ) {
         return null;
       }
+      member_price = Number(realMemberPrice);
       if (member_price > 0) {
         const cardRes = await svApi.queryCardList({
           app_name: app_name,

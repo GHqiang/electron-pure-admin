@@ -113,8 +113,10 @@ class getUmeOfferPrice extends BaseOfferPrice {
       let filmTypeFlag = matchRuleList.some(item => !!item?.film_type?.length);
       let movieInfo, filmType;
 
-      // 获取电影放映信息以匹配电影格式
-      movieInfo = await this.getMovieInfo(order);
+      // 获取电影放映信息以匹配电影格式（上下文可走 L0 缓存；规则匹配仍实时）
+      movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.getMovieInfo(order)
+      );
       if (!movieInfo) {
         this.logger.infoSave(
           "报价规则匹配时获取当前场次电影信息失败，直接不报"
@@ -608,7 +610,9 @@ class getUmeOfferPrice extends BaseOfferPrice {
       // 获取当前场次电影信息，防止接口重复掉
       let movieInfo = movieData;
       if (!movieData) {
-        movieInfo = await this.getMovieInfo(order);
+        movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+          this.getMovieInfo(order)
+        );
       }
       console.log("待报价订单当前场次电影相关信息", movieInfo);
       if (!movieInfo) {
@@ -630,15 +634,30 @@ class getUmeOfferPrice extends BaseOfferPrice {
         ticketMemberServiceFeeMin: "会员服务费：" + ticketMemberServiceFeeMin,
         activityPrices
       });
-      let member_price = Math.max(ticketMemberPrice, maxSeatPrice) / 100;
-      if (minAddAmountRule.memberPriceRule == "2") {
-        member_price = Math.max(ticketMemberPrice, mostSeatPrice) / 100;
-        this.logger.infoSave("报价规则从最多座位价格获取会员价", {
-          ticketMemberPrice,
-          mostSeatPrice
-        });
-      }
-      if (member_price === 0) {
+      const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: minAddAmountRule?.memberPriceRule,
+        sessionId: this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          let price = Math.max(ticketMemberPrice, maxSeatPrice) / 100;
+          if (minAddAmountRule.memberPriceRule == "2") {
+            price = Math.max(ticketMemberPrice, mostSeatPrice) / 100;
+            this.logger.infoSave("报价规则从最多座位价格获取会员价", {
+              ticketMemberPrice,
+              mostSeatPrice
+            });
+          }
+          if (price === 0) return 0;
+          // 会员价等于真实会员价加手续费加会员服务费（沿用现有 real_member_price 口径，不拆费用）
+          return (
+            price +
+            (Number(handlingFee) + Number(ticketMemberServiceFeeMin)) / 100
+          );
+        }
+      });
+      if (realMemberPrice === 0) {
         // 会员价为0
         this.logger.errorSave("获取会员价为0", {
           ticketMemberPrice,
@@ -646,10 +665,7 @@ class getUmeOfferPrice extends BaseOfferPrice {
         });
         return null;
       }
-      // 会员价等于真实会员价加手续费加会员服务费
-      member_price =
-        member_price +
-        (Number(handlingFee) + Number(ticketMemberServiceFeeMin)) / 100;
+      let member_price = Number(realMemberPrice);
       console.log("获取会员价", member_price);
       // 耀莱暂时不考虑
       if (

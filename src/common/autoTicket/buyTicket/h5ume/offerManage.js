@@ -93,8 +93,17 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
       // 判断规则里是否有指定电影格式的（2D/3D）
       let filmTypeFlag = matchRuleList.some(item => !!item?.film_type?.length);
       this.logger.infoSave("开始获取电影放映信息", { filmTypeFlag });
-      let movieInfo; // 电影放映信息
-      movieInfo = await this.getMovieInfo(order, filmTypeFlag, matchRuleList);
+      let movieInfo; // 电影放映信息（上下文可走 L0 缓存；规则匹配仍实时）
+      movieInfo = await this.fetchMovieInfoWithContextCache(
+        order,
+        () => this.getMovieInfo(order, filmTypeFlag, matchRuleList),
+        {
+          extra: JSON.stringify({
+            filmTypeFlag,
+            filmTypes: matchRuleList.map(item => item?.film_type || [])
+          })
+        }
+      );
       if (!movieInfo) {
         this.logger.infoSave(
           "报价规则匹配电影格式时获取当前场次电影信息失败，直接不报"
@@ -161,9 +170,20 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
       // 获取当前场次电影信息，防止接口重复掉
       let movieInfo = movieData;
       if (!movieData) {
-        movieInfo = await this.getMovieInfo(order);
+        movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+          this.getMovieInfo(order)
+        );
       }
       let cardList = this.cardList;
+      // 命中 L0 上下文缓存时跳过了 getMovieInfo 的副作用，卡列表仍按实时查询（不做卡列表缓存）
+      if (this._memberPriceContextFromCache && movieInfo?.cinemaLinkId) {
+        cardList = await this.getCanUseCardList({
+          ticket_num,
+          app_name: appFlag,
+          cinemaLinkId: movieInfo.cinemaLinkId
+        });
+        this.cardList = cardList || [];
+      }
       console.log("待报价订单当前场次电影相关信息", movieInfo);
       if (!movieInfo) {
         console.error("获取当前场次电影信息失败", "不再进行报价");
@@ -183,16 +203,29 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
         privilegeTags
       });
       // maxSeatPrice: 最高座位价*座位数 || 优惠后真实支付总价
-      let member_total_price =
-        Math.max(displayPrice * ticket_num, maxSeatPrice) / 100;
+      const real_member_price = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: "",
+        sessionId: this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          const total = Math.max(displayPrice * ticket_num, maxSeatPrice) / 100;
+          if (total === 0) return 0;
+          return divDecimal(total, ticket_num);
+        }
+      });
       // 会员总价为0
-      if (member_total_price === 0) {
+      if (real_member_price === 0) {
         this.logger.errorSave("获取会员总价为0", {
           displayPrice,
           maxSeatPrice
         });
         return null;
       }
+      let member_total_price = Number(
+        (Number(real_member_price) * ticket_num).toFixed(2)
+      );
       console.log("获取会员总价", member_total_price);
       if (member_total_price > 0) {
         if (!cardList.length) {
@@ -210,7 +243,6 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
         cardList.sort((a, b) => a.card_discount - b.card_discount);
         // 按最低折扣取值报价
         let discount = cardList[0]?.card_discount;
-        let real_member_price = divDecimal(member_total_price, ticket_num);
         let member_cost_price = discount
           ? (Number(member_total_price) * 100 * discount) / 10000
           : Number(member_total_price);

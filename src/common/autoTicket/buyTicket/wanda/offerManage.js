@@ -135,8 +135,10 @@ class WandaOfferPrice extends BaseOfferPrice {
       }
       matchRuleList = JSON.parse(JSON.stringify(matchRuleList));
 
-      // 2. 电影格式过滤
-      const movieInfo = await this.getMovieInfo();
+      // 2. 电影格式过滤（上下文可走 L0 缓存；规则匹配仍按当前规则实时执行）
+      const movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.getMovieInfo()
+      );
       this.logger.infoSave("获取电影信息", { movieInfo });
       if (!movieInfo) {
         // 2026-10-20：原因为空时失败记录无法排查；补一条可归类的错误（getOfferFailType=7）
@@ -664,49 +666,62 @@ class WandaOfferPrice extends BaseOfferPrice {
 
       console.log("showtimeId", showtimeId);
 
-      // 3、获取座位价格（决定 basis price）
-      if (showtimeId && this.seatManage) {
-        const seatInfo = await this.seatManage.getSeatLayout({
-          dId: showtimeId,
-          json: true
-        });
-        if (!seatInfo) return -3;
-        // 场次售罄：正常业务状态，仅记 info 日志后直接不报价（不推送微信告警）
-        if (seatInfo.soldOut) {
-          this.logger.errorSave("当前场次已售罄，先不报价");
-          return;
-        }
-        console.warn("获取座位布局返回", seatInfo);
-        const areaInfoList = seatInfo.areaInfoList || [];
-        let basePrice = member_price || 0;
-        if (areaInfoList.length) {
-          const areaList = areaInfoList
-            .map(a => ({ price: a?.salesPrice || 0 }))
-            .sort((a, b) => b.price - a.price);
-          basePrice = areaList[0]?.price || 0;
-
-          if (minAddAmountRule?.memberPriceRule == "2") {
-            basePrice = this.getMostSeatPrice(seatInfo);
-            this.logger.infoSave("最多座位价格当做会员价", {
-              mostSeatPrice: basePrice
-            });
+      // 3、获取座位价格（决定 basis price；L1 只缓存真实会员价，策略 2 由服务直接绕过）
+      const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: minAddAmountRule?.memberPriceRule,
+        sessionId: this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          if (!showtimeId || !this.seatManage) {
+            this.logger.errorSave("未获取到最贵座位价格");
+            return null;
           }
-          this.logger.infoSave("取最贵座位价格和会员价的最大值当会员价", {
-            member_price,
-            basePrice
+          const seatInfo = await this.seatManage.getSeatLayout({
+            dId: showtimeId,
+            json: true
           });
-          basePrice = Math.max(member_price || 0, basePrice);
+          if (!seatInfo) return -3;
+          // 场次售罄：正常业务状态，仅记 info 日志后直接不报价（不推送微信告警）
+          if (seatInfo.soldOut) {
+            this.logger.errorSave("当前场次已售罄，先不报价");
+            return null;
+          }
+          console.warn("获取座位布局返回", seatInfo);
+          const areaInfoList = seatInfo.areaInfoList || [];
+          let basePrice = member_price || 0;
+          if (areaInfoList.length) {
+            const areaList = areaInfoList
+              .map(a => ({ price: a?.salesPrice || 0 }))
+              .sort((a, b) => b.price - a.price);
+            basePrice = areaList[0]?.price || 0;
+
+            if (minAddAmountRule?.memberPriceRule == "2") {
+              basePrice = this.getMostSeatPrice(seatInfo);
+              this.logger.infoSave("最多座位价格当做会员价", {
+                mostSeatPrice: basePrice
+              });
+            }
+            this.logger.infoSave("取最贵座位价格和会员价的最大值当会员价", {
+              member_price,
+              basePrice
+            });
+            basePrice = Math.max(member_price || 0, basePrice);
+          }
+          if (!areaInfoList?.length || !seatInfo?.seatData?.length) {
+            this.logger.errorSave("获取座位布局异常，先不报价");
+            return null;
+          }
+          return basePrice / 100;
         }
-        if (!areaInfoList?.length || !seatInfo?.seatData?.length) {
-          this.logger.errorSave("获取座位布局异常，先不报价");
-          return;
-        }
-        basePrice = basePrice / 100;
-        // 计算最优折扣
-        return this.calculateBestDiscount(cardList, basePrice);
-      } else {
-        this.logger.errorSave("未获取到最贵座位价格");
+      });
+      if (realMemberPrice === -3) return -3;
+      if (realMemberPrice === null || realMemberPrice === undefined) {
+        return realMemberPrice;
       }
+      // 计算最优折扣
+      return this.calculateBestDiscount(cardList, realMemberPrice);
     } catch (error) {
       this.logger.errorSave("获取会员价异常", {
         error: formatErrInfo(error)

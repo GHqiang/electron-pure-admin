@@ -33,7 +33,7 @@ import {
 } from "@/common/constant.js";
 import { getPlatFeeRate } from "../common/offerHelper";
 import { mulDecimal } from "@/utils/utils";
-import { platTokens } from "@/store/platTokens";
+import { dictTable } from "@/store/dictTable";
 import Logger from "@/common/logger.js";
 import BaseOfferPrice from "@/common/core/BaseOfferPrice.js";
 import { filterFixedRulesByDailyTicketCount } from "../../commonQuanStock.js";
@@ -41,10 +41,6 @@ import CardQuanManage from "./cardQuanManage";
 import CinemaManage from "./cinemaManage";
 import SeatManage from "./seatManage";
 import OrderManage from "./orderManage";
-const {
-  userInfo: { rule, user_id }
-} = platTokens();
-
 /** 锁座取会员价时，最贵座位候选上限 */
 const MAX_SEAT_CANDIDATE_COUNT = 10;
 /** 默认区 area_no，该区座位在其它区重复展示，不宜用于报价锁座 */
@@ -146,7 +142,9 @@ class getJinyiOfferPrice extends BaseOfferPrice {
       matchRuleList = JSON.parse(JSON.stringify(matchRuleList));
 
       // 2. 电影格式过滤
-      const movieInfo = await this.getMovieInfo();
+      const movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.getMovieInfo()
+      );
       this.logger.infoSave("获取电影信息", { movieInfo });
       if (!movieInfo) return null;
 
@@ -417,7 +415,11 @@ class getJinyiOfferPrice extends BaseOfferPrice {
   // 获取会员价
   async getMemberPrice({ order, movieData, minAddAmountRule }) {
     try {
-      const movieInfo = movieData || (await this.getMovieInfo());
+      const movieInfo =
+        movieData ||
+        (await this.fetchMovieInfoWithContextCache(order, () =>
+          this.getMovieInfo()
+        ));
       if (!movieInfo) {
         this.logger.infoSave("获取电影信息失败");
         return -1;
@@ -461,7 +463,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
       this.logger.infoSave("获取到座位价格信息列表", {
         areaInfoList
       });
-      const max_price = await this.getMaxPriceBySeatInfo({
+      const max_price = await this.getMaxPriceBySeatInfoWithCache({
         areaInfoList,
         order,
         movieInfo,
@@ -470,13 +472,18 @@ class getJinyiOfferPrice extends BaseOfferPrice {
       });
       console.warn("最贵座位max_price", max_price);
       let basePrice;
-      if (max_price) {
-        basePrice = max_price;
+      if (max_price?.basePrice) {
+        basePrice = max_price.basePrice;
         this.logger.infoSave("最高座位价格当做会员价", {
-          basePrice
+          basePrice,
+          fromCache: !!max_price.fromCache
         });
       } else {
-        this.logger.errorSave("未获取到最贵座位价格");
+        if (this._priceBudgetExhausted) {
+          this.logger.errorSave("报价处理超时，取价预算耗尽");
+        } else {
+          this.logger.errorSave("未获取到最贵座位价格");
+        }
         return;
       }
       // 计算最优折扣
@@ -646,7 +653,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
         allCandidates.push(...areaCandidates);
       }
 
-      const candidates = allCandidates.slice(0, MAX_SEAT_CANDIDATE_COUNT);
+      const candidates = allCandidates.slice(0, this.getSeatCandidateLimit());
       if (!candidates.length) {
         this.logger.errorSave("未收集到任何候选座", {
           areaCount: normalized.length,
@@ -667,13 +674,19 @@ class getJinyiOfferPrice extends BaseOfferPrice {
   }
   // 报价锁座：非最后候选座失败换座；最后候选座允许重试；失败换座不弹全局错误提示
   async lockSeatForOfferPrice(lockSeatParams, isLastCandidate) {
+    // 超时治理开启时：报价锁座每个候选只尝试一次（不再同座 trial 重试、不再二层重试），
+    // 由上层按候选座换座并在预算耗尽时停止；出票链路（buyTicket.js）不受影响。
+    const singleAttempt = !!this.deadlineGuardEnabled;
     const offerLockParams = {
       ...lockSeatParams,
-      skipRetry: !isLastCandidate,
-      silentError: true
+      skipRetry: singleAttempt ? true : !isLastCandidate,
+      silentError: true,
+      deadlineAt: singleAttempt
+        ? this.priceDeadlineAt || this.deadlineAt
+        : undefined
     };
     let lockRes = await this.seatManage.lockseatByApp(offerLockParams);
-    if (!lockRes?.data?.order_id && isLastCandidate) {
+    if (!singleAttempt && !lockRes?.data?.order_id && isLastCandidate) {
       this.logger.infoSave("最后一个候选座未返回order_id，触发锁座重试");
       lockRes = await this.seatManage.lockseatByApp({
         ...offerLockParams,
@@ -691,6 +704,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
     cardList,
     session_id
   }) {
+    this._priceBudgetExhausted = false;
     try {
       const seatCandidates = this.getMaxPriceSeatCandidates(areaInfoList);
       console.warn("最贵座位候选", seatCandidates);
@@ -701,6 +715,10 @@ class getJinyiOfferPrice extends BaseOfferPrice {
 
       const candidateCount = seatCandidates.length;
       for (let i = 0; i < candidateCount; i++) {
+        if (this.isPriceBudgetExhausted()) {
+          this._priceBudgetExhausted = true;
+          break;
+        }
         const seatlableList = seatCandidates[i];
         const isLastCandidate = i === candidateCount - 1;
         try {
@@ -730,6 +748,10 @@ class getJinyiOfferPrice extends BaseOfferPrice {
             this.logger.infoSave(failMsg, { lockRes, seatlableList });
             continue;
           }
+          if (this.isPriceBudgetExhausted()) {
+            this._priceBudgetExhausted = true;
+            break;
+          }
           // session_id对应的手机号
           const targetMobile = getCinemaLoginInfoList(
             !order?.need_unsplit_login
@@ -752,7 +774,10 @@ class getJinyiOfferPrice extends BaseOfferPrice {
           let paymentAmount = calcRes?.data?.ticket_total_price;
           let ticket_num = calcRes?.data?.ticket_num;
           if (paymentAmount && ticket_num) {
-            return paymentAmount / ticket_num;
+            return {
+              basePrice: paymentAmount / ticket_num,
+              areaNo: String(seatlableList?.[0] ?? "").split(":")[0]
+            };
           }
         } catch (error) {
           const errMsg = isLastCandidate
@@ -764,11 +789,124 @@ class getJinyiOfferPrice extends BaseOfferPrice {
           });
         }
       }
-      this.logger.errorSave("所有最贵座位候选锁座均失败");
+      if (this._priceBudgetExhausted) {
+        this.logger.errorSave("报价处理超时，取价预算耗尽");
+      } else {
+        this.logger.errorSave("所有最贵座位候选锁座均失败");
+      }
     } catch (error) {
       console.error("获取最贵座位价格异常", error);
     }
   }
+
+  // 取价预算是否已耗尽（仅超时治理开启时生效）
+  isPriceBudgetExhausted() {
+    if (!this.deadlineGuardEnabled) return false;
+    if (this.timeoutFlag?.value) return true;
+    const deadline = this.priceDeadlineAt || this.deadlineAt;
+    return !!(deadline && Date.now() >= deadline);
+  }
+
+  // 金逸取价候选座上限（字典 jinyiSeatCandidateLimit，默认 10，范围 1~60）
+  getSeatCandidateLimit() {
+    try {
+      const raw = dictTable().dictInfo?.jinyiSeatCandidateLimit;
+      const limit = Number(raw);
+      if (Number.isFinite(limit) && limit > 0) {
+        return Math.min(Math.max(Math.floor(limit), 1), 60);
+      }
+    } catch (error) {
+      // 字典异常使用默认值
+    }
+    return MAX_SEAT_CANDIDATE_COUNT;
+  }
+
+  // 获取最贵座位价格（带本地取价缓存；字典灰度控制，off/未命中时与原逻辑一致）
+  async getMaxPriceBySeatInfoWithCache(params) {
+    const { areaInfoList, order, movieInfo, cardList, session_id } = params;
+    if (this.isPriceBudgetExhausted()) {
+      this._priceBudgetExhausted = true;
+      this.logger.errorSave("报价处理超时，取价预算耗尽");
+      return;
+    }
+    const topPriceArea = this.getTopPriceArea(areaInfoList);
+    if (!topPriceArea || !session_id || !cardList?.length) {
+      return this.getMaxPriceBySeatInfo(params);
+    }
+    const targetMobile = getCinemaLoginInfoList(
+      !order?.need_unsplit_login
+    )?.find(
+      item => item.app_name === order.app_name && item.session_id === session_id
+    )?.mobile;
+    const card = cardList.find(item => item.mobile === targetMobile);
+    if (!card?.card_id) {
+      return this.getMaxPriceBySeatInfo(params);
+    }
+
+    // v4 全系列服务：只缓存 real_member_price（每票）；sessionId 与实际传给 priceCalculation 的 card_id 必进 key；
+    // 只有实际锁到最高价分区时才写入缓存，避免把低价分区价格写成高价分区缓存。
+    let liveResult = null;
+    let loaderCalled = false;
+    const cachedPrice = await this.fetchRealMemberPriceWithCache({
+      order,
+      movieInfo,
+      pricePolicy: "",
+      sessionId: session_id,
+      cardParam: card.card_id,
+      areaInfo: {
+        areaNo: topPriceArea.areaNo ?? "",
+        areaPrice: topPriceArea.areaPrice ?? ""
+      },
+      shouldCache: () => {
+        return (
+          String(liveResult?.areaNo ?? "") ===
+          String(topPriceArea?.areaNo ?? "")
+        );
+      },
+      loader: async () => {
+        loaderCalled = true;
+        liveResult = await this.getMaxPriceBySeatInfo(params);
+        return liveResult?.basePrice;
+      }
+    });
+    if (liveResult) return liveResult;
+    if (loaderCalled) return liveResult;
+    if (cachedPrice !== undefined && cachedPrice !== null) {
+      return {
+        basePrice: cachedPrice,
+        areaNo: topPriceArea.areaNo,
+        fromCache: true
+      };
+    }
+    return this.getMaxPriceBySeatInfo(params);
+  }
+  // 当前可用座位分区中，价格最高的分区（与 getMaxPriceSeatCandidates 的排序/过滤口径一致）
+  getTopPriceArea(areaInfoList) {
+    try {
+      const normalized = this.normalizeAreaInfoList(areaInfoList);
+      const sortedAreas = normalized
+        .filter(
+          item =>
+            !this.isDefaultOfferArea(item) &&
+            this.getAreaSeatRows(item.seats).length
+        )
+        .sort((a, b) => Number(b.area_price) - Number(a.area_price));
+      const topArea = sortedAreas.find(item =>
+        this.areaHasAvailableSeats(item)
+      );
+      if (!topArea) return null;
+      const areaPrice = Number(topArea.area_price);
+      return {
+        areaNo: String(topArea.area_no ?? ""),
+        areaPrice: Number.isFinite(areaPrice) ? areaPrice : 0,
+        areaName: topArea.area_name || ""
+      };
+    } catch (error) {
+      console.error("获取最高价座位分区异常", error);
+      return null;
+    }
+  }
+
   // 计算最优折扣
   calculateBestDiscount(cardList, basePrice) {
     cardList = cardList.map(item => ({

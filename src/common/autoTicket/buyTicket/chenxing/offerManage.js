@@ -96,8 +96,10 @@ class getChenxingOfferPrice extends BaseOfferPrice {
       }
       matchRuleList = JSON.parse(JSON.stringify(matchRuleList));
 
-      // 2. 电影格式过滤
-      const movieInfo = await this.getMovieInfo();
+      // 2. 电影格式过滤（上下文可走 L0 缓存；规则匹配仍按当前规则实时执行）
+      const movieInfo = await this.fetchMovieInfoWithContextCache(order, () =>
+        this.getMovieInfo()
+      );
       this.logger.infoSave("获取电影信息", { movieInfo });
       if (!movieInfo) return null;
 
@@ -240,96 +242,109 @@ class getChenxingOfferPrice extends BaseOfferPrice {
         return;
       }
 
-      // 从座位信息里获取优惠活动列表
-      let seatParams = {
-        cinemaCode,
-        cinemaId,
-        filmId
-      };
-      const { api_version } = this;
-      if (api_version == "3.0C") {
-        seatParams.featureAppNo = movieInfo.featureAppNo;
-      } else {
-        seatParams.sessionId = movieInfo.sessionId;
-      }
-      let serviceAddFee;
-      const targetSeatRes = await this.seatManage.getSeatLayout(seatParams);
-      if (api_version == "3.0C") {
-        let discountList = targetSeatRes?.discountList || [];
-        // 8-15 修复：targetSeatRes 可能为 undefined（获取座位布局异常时返回），
-        // 裸访问 .cinemaPlanDto 抛 "Cannot read properties of undefined"（生产事故）
-        let cinemaPlanDto = targetSeatRes?.cinemaPlanDto || {};
-        serviceAddFee = cinemaPlanDto?.serviceAddFee;
-        this.logger.infoSave("获取到可用优惠列表", {
-          discountList: JSON.parse(JSON.stringify(discountList)),
-          cinemaPlanDto
-        });
-        // 过滤特殊会员类活动档位。
-        // 该类活动绑定海洋卡等特定卡等级+指定储值卡扣款，自动采购渠道无法保证按名义价成交；
-        // 命名变体多（xx会员日19_9元 / 周四会员活动 / 周四会员日非黄…），判定收敛到
-        // utils.isSpecialMemberActivity（2026-08-27 四店周四会员日活动致批量无利润转单）
-        discountList = discountList.filter(item => {
-          const excluded = isSpecialMemberActivity(item);
-          if (excluded) {
-            this.logger.infoSave("过滤会员特惠类优惠档位", {
-              ruleId: item.ruleId,
-              ruleGroupName: item.ruleGroupName,
-              ruleName: item.ruleName,
-              有效价: item.price - item.cinemaPayAmount
-            });
-          }
-          return !excluded;
-        });
-        this.logger.infoSave("过滤会员日活动后可用优惠列表", {
-          discountList: JSON.parse(JSON.stringify(discountList))
-        });
-        if (discountList.length) {
-          // 取最低价
-          basePrice = discountList
-            .filter(item => item.cardLevelCode)
-            .map(item => item.price - item.cinemaPayAmount + item.serviceAddFee)
-            .sort((a, b) => b - a)?.[0];
-          this.logger.infoSave("从有卡优惠活动里取最高价", { basePrice });
-          if (!basePrice) {
-            basePrice = discountList
-              .filter(item => !item.cardLevelCode)
-              .map(
-                item => item.price - item.cinemaPayAmount + item.serviceAddFee
-              )
-              .sort((a, b) => b - a)?.[0];
-            this.logger.infoSave("从无卡优惠活动里取最高价", { basePrice });
-          }
-        } else {
-          basePrice = cinemaPlanDto?.standardPrice;
-        }
-      } else {
-        let areaInfoList = targetSeatRes?.areaInfoList || [];
-        this.logger.infoSave("获取到座位价格信息列表", { areaInfoList });
-        if (areaInfoList.length) {
-          // 取最高价
-          basePrice = areaInfoList
-            .map(
-              item =>
-                item.ticketPriceInfo?.standPrice +
-                item.ticketPriceInfo?.addPrice
-            )
-            .sort((a, b) => b - a)?.[0];
-          if (minAddAmountRule?.memberPriceRule == "2") {
-            basePrice = this.getMostSeatPrice(
-              targetSeatRes.seatData,
-              areaInfoList
-            );
-            this.logger.infoSave("取最多座位价格", { basePrice });
+      // 从座位信息里获取优惠活动列表（L1 只缓存真实会员价 real_member_price；策略 2 由服务直接绕过）
+      basePrice = await this.fetchRealMemberPriceWithCache({
+        order,
+        movieInfo,
+        pricePolicy: minAddAmountRule?.memberPriceRule,
+        sessionId: movieInfo.sessionId || this.getMemberPriceSessionId(order),
+        cardParam: "",
+        loader: async () => {
+          let seatParams = {
+            cinemaCode,
+            cinemaId,
+            filmId
+          };
+          const { api_version } = this;
+          if (api_version == "3.0C") {
+            seatParams.featureAppNo = movieInfo.featureAppNo;
           } else {
-            this.logger.infoSave("取最高座位价格", { basePrice });
+            seatParams.sessionId = movieInfo.sessionId;
           }
+          let serviceAddFee;
+          const targetSeatRes = await this.seatManage.getSeatLayout(seatParams);
+          if (api_version == "3.0C") {
+            let discountList = targetSeatRes?.discountList || [];
+            // 8-15 修复：targetSeatRes 可能为 undefined（获取座位布局异常时返回），
+            // 裸访问 .cinemaPlanDto 抛 "Cannot read properties of undefined"（生产事故）
+            let cinemaPlanDto = targetSeatRes?.cinemaPlanDto || {};
+            serviceAddFee = cinemaPlanDto?.serviceAddFee;
+            this.logger.infoSave("获取到可用优惠列表", {
+              discountList: JSON.parse(JSON.stringify(discountList)),
+              cinemaPlanDto
+            });
+            // 过滤特殊会员类活动档位。
+            // 该类活动绑定海洋卡等特定卡等级+指定储值卡扣款，自动采购渠道无法保证按名义价成交；
+            // 命名变体多（xx会员日19_9元 / 周四会员活动 / 周四会员日非黄…），判定收敛到
+            // utils.isSpecialMemberActivity（2026-08-27 四店周四会员日活动致批量无利润转单）
+            discountList = discountList.filter(item => {
+              const excluded = isSpecialMemberActivity(item);
+              if (excluded) {
+                this.logger.infoSave("过滤会员特惠类优惠档位", {
+                  ruleId: item.ruleId,
+                  ruleGroupName: item.ruleGroupName,
+                  ruleName: item.ruleName,
+                  有效价: item.price - item.cinemaPayAmount
+                });
+              }
+              return !excluded;
+            });
+            this.logger.infoSave("过滤会员日活动后可用优惠列表", {
+              discountList: JSON.parse(JSON.stringify(discountList))
+            });
+            if (discountList.length) {
+              // 取最低价
+              basePrice = discountList
+                .filter(item => item.cardLevelCode)
+                .map(
+                  item => item.price - item.cinemaPayAmount + item.serviceAddFee
+                )
+                .sort((a, b) => b - a)?.[0];
+              this.logger.infoSave("从有卡优惠活动里取最高价", { basePrice });
+              if (!basePrice) {
+                basePrice = discountList
+                  .filter(item => !item.cardLevelCode)
+                  .map(
+                    item =>
+                      item.price - item.cinemaPayAmount + item.serviceAddFee
+                  )
+                  .sort((a, b) => b - a)?.[0];
+                this.logger.infoSave("从无卡优惠活动里取最高价", { basePrice });
+              }
+            } else {
+              basePrice = cinemaPlanDto?.standardPrice;
+            }
+          } else {
+            let areaInfoList = targetSeatRes?.areaInfoList || [];
+            this.logger.infoSave("获取到座位价格信息列表", { areaInfoList });
+            if (areaInfoList.length) {
+              // 取最高价
+              basePrice = areaInfoList
+                .map(
+                  item =>
+                    item.ticketPriceInfo?.standPrice +
+                    item.ticketPriceInfo?.addPrice
+                )
+                .sort((a, b) => b - a)?.[0];
+              if (minAddAmountRule?.memberPriceRule == "2") {
+                basePrice = this.getMostSeatPrice(
+                  targetSeatRes.seatData,
+                  areaInfoList
+                );
+                this.logger.infoSave("取最多座位价格", { basePrice });
+              } else {
+                this.logger.infoSave("取最高座位价格", { basePrice });
+              }
+            }
+          }
+          this.logger.infoSave("会员服务费", { serviceAddFee });
+          if (serviceAddFee) {
+            basePrice = +basePrice + Number(serviceAddFee);
+            this.logger.infoSave("最低价格+会员服务费", { basePrice });
+          }
+          return basePrice;
         }
-      }
-      this.logger.infoSave("会员服务费", { serviceAddFee });
-      if (serviceAddFee) {
-        basePrice = +basePrice + Number(serviceAddFee);
-        this.logger.infoSave("最低价格+会员服务费", { basePrice });
-      }
+      });
       // 计算最优折扣
       return this.calculateBestDiscount(cardList, basePrice);
     } catch (error) {

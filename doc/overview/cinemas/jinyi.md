@@ -42,11 +42,16 @@
 - `offerRule.quan_kind` 必须由后端 `queryOfferInfo` 通用合并下发，若后端升级顺序落后于客户端，实体券会静默按电子券处理（不报错，容易被忽略）。
 - 金逸接口的重试白名单条目全部在请求拦截器替换占位符之后比对，导致写入白名单里的条目实际上永远不会命中、金逸现有接口基本不会触发网络重试——这是现状而非本次改动引入，排查接口偶发失败时不要误以为会自动重试。
 - `voucher_code_type` 是否需要搭配其他字段才能支持"实体券手续费从会员卡扣"的场景尚未验证（目前实体券固定走 WECHAT 支付、不带卡）。
+- 报价取会员价已迁移到全系列统一 `memberPriceService`（默认 `memberPriceCacheMode=off`；字典 `memberPriceCacheMode`(off/observe/shadow/on) + `memberPriceCacheAppTypes`/`memberPriceCacheApps` 两级白名单灰度）：L0 可缓存 movieInfo 上下文，L1 缓存每票真实会员价 `real_member_price`；key 必含 sessionId 与实际传给 priceCalculation 的 card_id；只在实际锁到最高价分区时写缓存；本设备出票成功按 app 失效，默认 TTL 90s。旧 `cinemaPriceCache*` 字典不再读取（旧模块保留未删）。详见 `doc/plans/2026-12-15-全系列会员价取价服务与分层缓存设计.md`。
+- 报价超时治理（字典 `offerTimeoutGuardMode=off/on`，`offerTimeoutGuardApps` 留空或 `*` 时对所有 app 生效）开启后：金逸取价预算从 orderHandle 入口起算，取价截止为总超时减 `offerSubmitReserveMs`（默认 2000ms）；每个候选座只锁一次（不再最后候选同座 trial / 二层重试），候选上限由 `jinyiSeatCandidateLimit`（默认 10、可调至 60）控制，预算耗尽记 `报价处理超时，取价预算耗尽`；出票锁座重试逻辑不变。应用级执行通道（`offerAppGateMode`）可与出票队列共用；出票首次实时算价后会核对报价会员价与实时价（`verifyMemberPriceAtTicket`，不一致立即失效该 app 会员价缓存），详见 `doc/plans/2026-12-15-报价链路超时与应用级并发治理设计.md` 与 `doc/plans/2026-12-15-全系列会员价取价服务与分层缓存设计.md`。
 
 ## 最近相关变更
 
 > 按时间顺序，指向 `doc/changes/` 对应文件。
 
+- `2026-12-15-报价超时与应用级并发治理.md` — 金逸取价链路接入超时预算/单候选单次锁座/候选上限字典、应用级执行通道协同（默认 off 灰度）
+- `2026-12-15-影院取价本地缓存.md` — 金逸报价「锁座取会员价」接入本地 LRU/TTL 取价缓存，字典 off/shadow/on 灰度；同 key 并发合并、本设备出票成功按 app 失效
+- `2026-12-15-全系列会员价取价服务与分层缓存实现.md` — 金逸取价缓存迁移到统一会员价服务（L0/L1、真实会员价、sessionId+card_id key、策略2绕过）；旧阶段一字典不再读取
 - `2026-10-30-金逸实体券验券与支付方式.md` — 补上算价前的逐张验券步骤，支付方式按券种分支（实体券 WECHAT、不挂会员卡）
 - `2026-10-22-金逸实体券算价传参校正.md` — 用生产抓包校正实体券算价的 `discount_type`/`voucher_code_type`/`card_id`/`pay_type` 取值
 - `2026-10-17-金逸实体券算价传券种.md` — 算价接口开始按券种区分 `voucher_code_type`（首版取值后被 10-22 修正）
