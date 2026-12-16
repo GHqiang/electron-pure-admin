@@ -507,7 +507,10 @@ export default class BaseOfferQueue {
     // ① 平台级硬编码覆盖（最高优先级，不影响现有麻花 120s 等配置）
     const platformTimeout =
       this.platformAdapter?.config?.features?.offerHandleTimeout;
-    if (platformTimeout != null) return platformTimeout;
+    if (platformTimeout != null) {
+      const platformMs = Number(platformTimeout);
+      if (Number.isFinite(platformMs) && platformMs > 0) return platformMs;
+    }
 
     // ② 系列级字典覆盖：解析 bigChainSeriesTimeout JSON map，如 {"wanda":60000}
     const bigChainTimeoutConfig = dictStore.dictInfo.bigChainSeriesTimeout;
@@ -528,8 +531,10 @@ export default class BaseOfferQueue {
     }
 
     // ③ 全局字典 offerHandleTimeout，兜底 30 秒（与生产配置一致）
-    const configured = dictStore.dictInfo.offerHandleTimeout;
-    if (!configured) {
+    // sys_dict.dict_value 是 varchar，必须转成 number：否则 orderHandle 中
+    // singleOfferStartAt + offerHandleTimeout 会变成字符串拼接，setTimeout 溢出为 1ms 立即超时。
+    const configured = Number(dictStore.dictInfo.offerHandleTimeout);
+    if (!Number.isFinite(configured) || configured <= 0) {
       this._warnDictFallbackOnce(
         "offerHandleTimeout",
         DICT_FALLBACK.offerHandleTimeout
