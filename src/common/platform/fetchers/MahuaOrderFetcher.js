@@ -1,6 +1,7 @@
 // 麻花平台订单获取
 // 继承BaseOrderFetcher，实现麻花平台特定的订单获取逻辑
 
+import { createAccountView } from "../../core/platformAccounts/requestContext";
 import BaseOrderFetcher from "../../core/BaseOrderFetcher.js";
 import MahuaAdapter from "../adapters/MahuaAdapter.js";
 import Logger from "../../logger.js";
@@ -83,7 +84,12 @@ export default class MahuaOrderFetcher extends BaseOrderFetcher {
 
       for (let index = 0; index < processedList.length; index++) {
         const orderItem = processedList[index];
-        const res = await this.platformAdapter.orderDetail({
+        const owner = await this.resolveConfirmationOwner(orderItem);
+        if (!owner.ownerAccount) {
+          await this.reportUnverifiedConfirmation(orderItem, owner.reason);
+          continue;
+        }
+        const res = await createAccountView(this.platformAdapter, owner.ownerAccount).orderDetail({
           getOrderId: orderItem.id
         });
         if (res) {

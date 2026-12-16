@@ -39,9 +39,13 @@ export default class LierenAdapter extends BasePlatformAdapter {
   async fetchOrderList(params = {}) {
     try {
       const res = await this.api.queryStayOfferList(params);
+      if (this.__pullOwnerWrapped && !Array.isArray(res?.data)) {
+        throw new Error("猎人拉单返回缺少订单数组");
+      }
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待报价订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }
@@ -54,9 +58,13 @@ export default class LierenAdapter extends BasePlatformAdapter {
   async fetchTicketOrderList(params = {}) {
     try {
       const res = await this.api.stayTicketingList(params);
+      if (this.__pullOwnerWrapped && !Array.isArray(res?.data)) {
+        throw new Error("猎人拉单返回缺少订单数组");
+      }
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

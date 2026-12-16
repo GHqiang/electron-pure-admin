@@ -31,19 +31,23 @@ export const capturePlatformAccount = plat => {
 
 /**
  * 包装 axios 实例：在真正发请求前把当前同步上下文写入 config.__platformAccount。
- * get/post 等便捷方法最终都会走 instance.request(config)，因此只包 request 即可。
+ * Axios 便捷方法可能已绑定内部实例，必须在公开方法调用时捕获。
  */
 export const bindPlatformRequestInstance = (instance, plat) => {
   if (!instance || instance.__platformAccountBound) return instance;
-  const originalRequest = instance.request.bind(instance);
-  instance.request = config => {
-    let nextConfig = config;
-    if (config && typeof config === "object" && !config.__platformAccount) {
+  for (const method of ["request", "get", "delete", "head", "options", "post", "put", "patch"]) {
+    const original = instance[method];
+    if (typeof original !== "function") continue;
+    instance[method] = (...args) => {
       const accountId = capturePlatformAccount(plat);
-      if (accountId) nextConfig = { ...config, __platformAccount: accountId };
-    }
-    return originalRequest(nextConfig);
-  };
+      if (accountId) {
+        const index = method === "request" && typeof args[0] !== "string"
+          ? 0 : ["post", "put", "patch"].includes(method) ? 2 : 1;
+        args[index] = { ...args[index], __platformAccount: accountId };
+      }
+      return original.apply(instance, args);
+    };
+  }
   try {
     Object.defineProperty(instance, "__platformAccountBound", {
       value: true,
@@ -109,11 +113,14 @@ export const createAccountView = (adapter, accountId) => {
         return boundApi;
       }
       if (prop === "getPlatformCredential") {
-        return (key, fallback = "") => {
+        return key => {
           const creds = resolvePlatformCredentials(plat, id);
-          if (!creds) return fallback;
-          if (key === "supplierCode") return creds.token || fallback;
-          return creds[key] ?? fallback;
+          if (!creds) throw new Error(`[平台账号] ${plat} 账号 ${id} 缺少凭据`);
+          if (plat === "sheng" && !creds.token) {
+            throw new Error(`[平台账号] sheng 账号 ${id} 缺少 supplierCode`);
+          }
+          if (key === "supplierCode") return creds.token || "";
+          return creds[key] ?? "";
         };
       }
       return Reflect.get(target, prop, receiver);

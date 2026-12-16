@@ -38,7 +38,13 @@
 
 - 猎人订单的影院系列（`app_name`/`app_type_code`）由 `getCinemaFlag` 在拉单阶段动态解析，不是静态绑定；代码中可见接入猎人报价/出票分支的系列包括万达（wanda）、金逸（jinyi）、幸福蓝海/H5UME（h5ume）、LMA、辰星（chenxing）、UME、凤凰（fenghuang）、SFC 等——这些系列的 `buyTicket.js` 均含 `supportChangeSeatPlatList.includes(plat_name)` 判断，猎人作为 `plat_name` 可命中任意一个系列，取决于具体影院归属哪条系列线。
 
+## 提前确认归属
+
+确认接单前调用 resolveTicketOwner，未核实则跳过、记录并节流告警。按真实待出票拉单账号认领，双账号配置的单一来源可立即出票。同单双来源或双账号无可靠来源时跳过并告警，报价和 is_deal 不授权。
+
 ## 最近相关变更
+
+- [按拉单账号认领](../../changes/2026-12-17-R06-按拉单账号归属.md) — 确认与出票前校验归属，仅冲突或缺证时转人工。
 
 > 仅列最重要的 5 条，完整列表见 `doc/changes/` 中文件名含"猎人"或"lieren"的文档。
 

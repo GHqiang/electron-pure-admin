@@ -78,9 +78,9 @@ export default class ShengAdapter extends BasePlatformAdapter {
     while (page <= MAX_PAGE) {
       try {
         const res = await this.api.queryStayOfferList({
-          supplierCode: this.getPlatformCredential("token", tokens.shengToken),
           status: "0", // 0待报价订单，1已报价订单
-          ...params, // 允许外部覆盖 supplierCode 等参数
+          ...params,
+          supplierCode: this.getPlatformCredential("token", params.supplierCode || tokens.shengToken),
           page // page 由翻页循环控制，覆盖外部传入
         });
         const list = res?.data?.rows || [];
@@ -109,6 +109,7 @@ export default class ShengAdapter extends BasePlatformAdapter {
           pulled: allOrders.length,
           count
         });
+        if (this.__pullOwnerWrapped && !allOrders.length) throw error;
         break;
       }
     }
@@ -150,14 +151,14 @@ export default class ShengAdapter extends BasePlatformAdapter {
       const params1 = {
         page: 1,
         status: "2", // 2表示未接单的订单
-        supplierCode: this.getPlatformCredential("token", tokens.shengToken),
-        ...params
+        ...params,
+        supplierCode: this.getPlatformCredential("token", params.supplierCode || tokens.shengToken)
       };
       const params2 = {
         page: 1,
         status: "5", // 5表示已接单的订单
-        supplierCode: this.getPlatformCredential("token", tokens.shengToken),
-        ...params
+        ...params,
+        supplierCode: this.getPlatformCredential("token", params.supplierCode || tokens.shengToken)
       };
 
       const [res1, res2] = await Promise.allSettled([
@@ -165,6 +166,14 @@ export default class ShengAdapter extends BasePlatformAdapter {
         this.api.stayTicketingList(params2)
       ]);
 
+      if (this.__pullOwnerWrapped && res1.status === "rejected" && res2.status === "rejected") {
+        throw res1.reason;
+      }
+      if (res1.status === "rejected" || res2.status === "rejected") {
+        this.logger.errorSave("获取待出票订单列表异常（部分状态失败）", {
+          pending: res1.status, accepted: res2.status
+        });
+      }
       const list1 =
         res1.status === "fulfilled" ? res1.value?.data?.rows || [] : [];
       const list2 =
@@ -179,6 +188,7 @@ export default class ShengAdapter extends BasePlatformAdapter {
       return list;
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

@@ -69,13 +69,15 @@ const getMahuaCredentials = config => {
   const creds = accountId
     ? getPlatformRequestCredentials("mahua", config)
     : null;
-  const devCode =
-    config.data?.mahua_devCode ||
-    (accountId ? creds?.mahua_code : tokens.userInfo?.mahua_code);
-  const key =
-    config.data?.mahua_key ||
-    (accountId ? creds?.mahua_key : tokens.userInfo?.mahua_key);
-  console.log("mahua credentials:", devCode, key);
+  const devCode = accountId
+    ? creds?.mahua_code
+    : config.data?.mahua_devCode || tokens.userInfo?.mahua_code;
+  const key = accountId
+    ? creds?.mahua_key
+    : config.data?.mahua_key || tokens.userInfo?.mahua_key;
+  if (accountId && (!devCode || !key)) {
+    throw new Error(`[平台账号] mahua 账号 ${accountId} 缺少签名凭据`);
+  }
   return {
     devCode: devCode || "",
     key: key || ""

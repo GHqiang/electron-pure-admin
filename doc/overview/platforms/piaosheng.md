@@ -1,6 +1,8 @@
 # 平台现状：票圣（PiaoSheng）
 
-> 最后校订日期：2026-12-16
+> [双账号待出票](../../changes/2026-12-17-R06-按拉单账号归属.md) 订单详情随归属账号查询，绑定账号的 devCode 和 token 不允许被调用参数覆盖。
+
+> 最后校订日期：2026-12-17
 >
 > **命名澄清（先读这段）**：`src/common/platform/adapters/PiaoShengAdapter.js` 对应的平台中文名是**"票圣"**，
 > 不是"省APP"。"省APP"对应的是另一个独立文件 `ShengAdapter.js`（`platform-config.js` 中 key 为 `sheng`）。

@@ -69,13 +69,15 @@ const getPiaoShengCredentials = config => {
   const creds = accountId
     ? getPlatformRequestCredentials("piaosheng", config)
     : null;
-  const devCode =
-    config.data?.piaosheng_devCode ||
-    (accountId ? creds?.piaosheng_code : tokens.userInfo?.piaosheng_code);
-  const key =
-    config.data?.piaosheng_key ||
-    (accountId ? creds?.piaosheng_key : tokens.userInfo?.piaosheng_key);
-  console.log("piaosheng credentials:", devCode, key);
+  const devCode = accountId
+    ? creds?.piaosheng_code
+    : config.data?.piaosheng_devCode || tokens.userInfo?.piaosheng_code;
+  const key = accountId
+    ? creds?.piaosheng_key
+    : config.data?.piaosheng_key || tokens.userInfo?.piaosheng_key;
+  if (accountId && (!devCode || !key)) {
+    throw new Error(`[平台账号] piaosheng 账号 ${accountId} 缺少签名凭据`);
+  }
   return {
     devCode: devCode || "",
     key: key || ""

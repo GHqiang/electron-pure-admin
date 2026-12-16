@@ -102,6 +102,7 @@ export default class ShoutuAdapter extends BasePlatformAdapter {
           total,
           totalPage
         });
+        if (this.__pullOwnerWrapped && !allOrders.length) throw error;
         break;
       }
     }
@@ -157,6 +158,7 @@ export default class ShoutuAdapter extends BasePlatformAdapter {
       return res?.data?.page?.list || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

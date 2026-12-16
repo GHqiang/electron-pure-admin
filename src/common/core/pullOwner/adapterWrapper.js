@@ -23,6 +23,7 @@ import {
   getTicketPullAccounts,
   setTicketPullAccounts
 } from "@/common/core/platformAccounts/index";
+import { loadTicketAccounts } from "../platformAccounts/accountService";
 import { PULL_LIST_METHODS, getAllowedAppTypes } from "./pullOwnerConfig";
 import { ensurePullOwnerRole } from "./pullOwnerState";
 import {
@@ -43,6 +44,15 @@ const observeStats = new Map();
  * 提取订单号（各平台字段不一；取不到返回空串，不做去重）
  * @param {Object} item 平台原始订单
  */
+const ticketOrderKeys = {
+  haha: "orderNumber", lieren: "order_number", mahua: "id", mangguo: "order_number",
+  mayi: "tradeno", piaosheng: "id", shangzhan: "order_sn", sheng: "code",
+  shoutu: "orderId", yangcong: "tradeno", yinghuasuan: "record_id"
+};
+
+const ticketOrderNo = (item, plat) =>
+  String(item?.[ticketOrderKeys[plat]] || (plat === "yinghuasuan" && item?.in_id) || resolveOrderNo(item));
+
 export const resolveOrderNo = item =>
   String(
     item?.order_number ??
@@ -72,7 +82,7 @@ const accountsForMethod = (plat, method) => {
  * @param {string} plat 平台名
  * @returns {{routed: Array, discarded: Array}}
  */
-export const routeOrders = (list, plat) => {
+export const routeOrders = (list, plat, sources) => {
   const allowed = getAllowedAppTypes(plat);
   const routed = [];
   const discarded = [];
@@ -81,12 +91,12 @@ export const routeOrders = (list, plat) => {
     const detail = getCinemaFlagDetail(item, { isTicketQueue: true });
     const appName = detail?.app_name || "";
     const appType = appName ? GET_APP_INFO(appName)?.app_type_code || "" : "";
-    const orderNo = resolveOrderNo(item);
+    const orderNo = sources ? ticketOrderNo(item, plat) : resolveOrderNo(item);
     if (appType && allowed && !allowed.includes(appType)) {
       discarded.push({ orderNo, appName, appType });
       continue;
     }
-    routed.push({ orderNo, appName, appType, payload: item });
+    routed.push({ orderNo, appName, appType, payload: item, pullAccounts: sources?.get(orderNo) });
   }
   return { routed, discarded };
 };
@@ -131,7 +141,8 @@ const recordDiscard = (plat, method, discarded) => {
 const compareWithDispatch = async (plat, method, list) => {
   const peeked = await peekOrders({ plat, method, autoAck: true });
   const dispatchNos = new Set(peeked.map(item => item.orderNo).filter(Boolean));
-  const directNos = new Set(list.map(resolveOrderNo).filter(Boolean));
+  const directNos = new Set(list.map(item => method === "fetchOrderList"
+    ? resolveOrderNo(item) : ticketOrderNo(item, plat)).filter(Boolean));
   const dispatchOnly = [];
   const directOnly = [];
   let both = 0;
@@ -174,36 +185,20 @@ const compareWithDispatch = async (plat, method, list) => {
  * 单账号调用未包装的原始列表方法（params 用浅拷贝，避免平台方法修改入参影响另一个账号）。
  */
 const fetchByAccount = async (adapter, originalFn, plat, method, params, accountId) => {
-  if (!accountId) {
-    try {
-      const raw = await originalFn.apply(adapter, [params]);
-      return { accountId: "", list: Array.isArray(raw) ? raw : [] };
-    } catch (error) {
-      console.warn(`[平台账号] ${plat}.${method} 单账号直连失败`, error);
-      return { accountId: "", list: [] };
-    }
-  }
-  const view = createAccountView(adapter, accountId);
-  try {
-    const raw = await originalFn.apply(view, [{ ...(params || {}) }]);
-    return { accountId, list: Array.isArray(raw) ? raw : [] };
-  } catch (error) {
-    console.warn(
-      `[平台账号] ${plat}.${method} 账号 ${accountId} 拉单失败`,
-      error
-    );
-    return { accountId, list: [] };
-  }
+  const view = accountId ? createAccountView(adapter, accountId) : adapter;
+  const list = await originalFn.apply(view, [{ ...(params || {}) }]);
+  if (!Array.isArray(list)) throw new Error(`${plat}.${method} 返回值不是订单数组`);
+  return { accountId, list };
 };
 
 /** 登记候选账号元数据 + 合并去重原始订单（重复订单保留首条，候选账号全登记） */
-const mergeAccountResults = (plat, results, registerMeta = true) => {
+const mergeAccountResults = (plat, results, registerMeta = true, sources = new Map()) => {
   const merged = [];
   const seen = new Set();
-  const accountsByOrderNo = new Map();
+  const accountsByOrderNo = sources;
   results.forEach(({ accountId, list }) => {
     list.forEach(item => {
-      const orderNo = resolveOrderNo(item);
+      const orderNo = registerMeta ? ticketOrderNo(item, plat) : resolveOrderNo(item);
       if (orderNo && registerMeta) {
         const accounts = accountsByOrderNo.get(orderNo) || [];
         if (accountId && !accounts.includes(accountId)) accounts.push(accountId);
@@ -232,7 +227,9 @@ const mergeTakenRecords = (plat, records, registerMeta = true) => {
     const orderNo = String(record.orderNo || resolveOrderNo(payload) || "");
     if (orderNo && record.pullAccount && registerMeta) {
       const accounts = accountsByOrderNo.get(orderNo) || [];
-      if (!accounts.includes(record.pullAccount)) accounts.push(record.pullAccount);
+      for (const id of [record.pullAccount, ...(record.pullAccounts || [])]) {
+        if (!accounts.includes(id)) accounts.push(id);
+      }
       accountsByOrderNo.set(orderNo, accounts);
     }
     if (!orderNo || !seen.has(orderNo)) {
@@ -246,17 +243,25 @@ const mergeTakenRecords = (plat, records, registerMeta = true) => {
   return out;
 };
 
-const fetchDirectAllAccounts = async (adapter, originalFn, plat, method, params) => {
-  const accounts = accountsForMethod(plat, method);
-  if (!accounts.length) {
-    return [await fetchByAccount(adapter, originalFn, plat, method, params, "")];
+const fetchDirectAllAccounts = async (adapter, originalFn, plat, method, params, accounts) => {
+  let ids = accounts;
+  if (method !== "fetchOrderList") {
+    ids = await loadTicketAccounts(plat, accounts);
+    if (!ids.length) throw new Error(`[平台账号] ${plat} 无可用待出票账号凭据`);
+  } else if (accounts.length) {
+    await ensurePlatformAccounts(plat, accounts);
+  } else {
+    ids = [""];
   }
-  await ensurePlatformAccounts(plat, accounts);
-  const results = await Promise.all(
-    accounts.map(account =>
-      fetchByAccount(adapter, originalFn, plat, method, params, account)
-    )
-  );
+  const settled = await Promise.allSettled(ids.map(id =>
+    fetchByAccount(adapter, originalFn, plat, method, params, id)
+  ));
+  const results = [];
+  settled.forEach((item, i) => {
+    if (item.status === "fulfilled") results.push(item.value);
+    else console.warn(`[平台账号] ${plat}.${method} 账号 ${ids[i]} 拉单失败`);
+  });
+  if (!results.length) throw settled[0].reason;
   return results;
 };
 
@@ -296,7 +301,8 @@ export const wrapAdapterListMethods = (adapter, platName) => {
           original,
           platName,
           method,
-          params
+          params,
+          accounts
         );
         return mergeAccountResults(platName, results, method !== "fetchOrderList");
       }
@@ -308,13 +314,15 @@ export const wrapAdapterListMethods = (adapter, platName) => {
           original,
           platName,
           method,
-          params
+          params,
+          accounts
         );
-        const mergedList = mergeAccountResults(platName, results, method !== "fetchOrderList");
+        const sources = method === "fetchOrderList" ? undefined : new Map();
+        const mergedList = mergeAccountResults(platName, results, !!sources, sources);
         if (state.role === "owner") {
           results.forEach(({ accountId, list }) => {
             if (!list.length) return;
-            const { routed, discarded } = routeOrders(list, platName);
+            const { routed, discarded } = routeOrders(list, platName, sources);
             if (discarded.length) recordDiscard(platName, method, discarded);
             publishOrders({
               plat: platName,
@@ -332,18 +340,15 @@ export const wrapAdapterListMethods = (adapter, platName) => {
 
       // mode = on
       if (state.role === "owner") {
-        if (accounts.length) {
-          await ensurePlatformAccounts(platName, accounts);
-        }
-        const results = await Promise.all(
-          (accounts.length ? accounts : [""]).map(account =>
-            fetchByAccount(adapter, original, platName, method, params, account)
-          )
+        const results = await fetchDirectAllAccounts(
+          adapter, original, platName, method, params, accounts
         );
+        const sources = method === "fetchOrderList" ? null : new Map();
+        if (sources) mergeAccountResults(platName, results, true, sources);
         let publishedAny = false;
         for (const { accountId, list } of results) {
           if (!list.length) continue;
-          const { routed, discarded } = routeOrders(list, platName);
+          const { routed, discarded } = routeOrders(list, platName, sources);
           if (discarded.length) recordDiscard(platName, method, discarded);
           const published = await publishOrders({
             plat: platName,

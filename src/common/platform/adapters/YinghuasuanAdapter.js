@@ -46,6 +46,7 @@ export default class YinghuasuanAdapter extends BasePlatformAdapter {
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待报价订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }
@@ -63,6 +64,7 @@ export default class YinghuasuanAdapter extends BasePlatformAdapter {
       return list.filter(item => item.type === "invitation");
     } catch (error) {
       this.logger.errorSave("获取待确认订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }
@@ -99,6 +101,7 @@ export default class YinghuasuanAdapter extends BasePlatformAdapter {
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

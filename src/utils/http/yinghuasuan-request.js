@@ -51,7 +51,6 @@ const refreshToken = async (params, accountId = "") => {
       "https://merchant-api.yinghuasuan.com/open/v1/getToken",
       params
     );
-    console.log("获取token返回", res);
     const tokenData = res.data?.data;
     if (tokenData) {
       if (accountId) {
@@ -119,6 +118,7 @@ instance.interceptors.request.use(
         }
         await state.refreshing;
       }
+      if (!state.realToken || state.expires <= Date.now()) throw new Error("影划算账号授权失败");
       if (state.realToken) {
         config.headers.Authorization = `${state.tokenType} ${state.realToken}`;
       }

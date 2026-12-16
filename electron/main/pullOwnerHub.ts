@@ -31,6 +31,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { claimLocalLock } from "./localIdentity";
 import { app, ipcMain } from "electron";
 
 // ---------- 常量 ----------
@@ -53,6 +54,7 @@ interface OrderRec {
   method: string;
   orderNo: string;
   pullAccount: string;
+  pullAccounts?: string[];
   appName: string;
   appType: string;
   pulledAt: number;
@@ -144,7 +146,9 @@ const appendLines = (st: PlatState, lines: string[]) => {
     appendFileSync(st.filePath, lines.join("\n") + "\n", "utf8");
     st.lines += lines.length;
   } catch (error) {
+    states.delete(st.plat);
     console.error(`[拉单owner] 落盘失败 ${st.plat}`, error);
+    throw error;
   }
 };
 
@@ -161,6 +165,7 @@ const dedupeKey = (rec: {
 /** 压缩：只保留去重窗口内的 pub、仍 pending 的 ack、去重窗口内的 expire */
 const compact = (st: PlatState) => {
   const now = Date.now();
+  const kept = new Set<string>();
   const pubs: string[] = [];
   const acks: string[] = [];
   const expires: string[] = [];
@@ -178,9 +183,12 @@ const compact = (st: PlatState) => {
         if (rec.t === "pub") {
           const alive = st.pending.has(rec.id);
           const fresh = now - Number(rec.pulledAt || 0) <= DEDUPE_TTL_MS;
-          if (alive || fresh) pubs.push(line);
+          if (alive || fresh) {
+            kept.add(rec.id);
+            pubs.push(line);
+          }
         } else if (rec.t === "ack") {
-          if (st.pending.has(rec.id)) acks.push(line);
+          if (kept.has(rec.id)) acks.push(line);
         } else if (rec.t === "expire") {
           if (now - Number(rec.at || 0) <= DEDUPE_TTL_MS) expires.push(line);
         }
@@ -247,6 +255,7 @@ const ensureState = (plat: string): PlatState => {
     }
   } catch (error) {
     console.error(`[拉单owner] 重放队列失败 ${plat}`, error);
+    throw error;
   }
   // 过期订单与过期去重键清理
   pruneExpired(st, now);
@@ -303,7 +312,13 @@ const settle = (st: PlatState, now: number) => {
 };
 
 // ---------- owner 身份 ----------
-const ensureServer = async () => {
+let starting: Promise<number> | null = null;
+const ensureServer = () => {
+  if (!starting) starting = startServer().finally(() => { starting = null; });
+  return starting;
+};
+
+const startServer = async () => {
   if (httpServer && serverPort) return serverPort;
   serverToken = randomUUID().replace(/-/g, "");
   httpServer = createServer(handleHttp);
@@ -322,7 +337,7 @@ const ensureServer = async () => {
   return serverPort;
 };
 
-const writeOwnerFile = (plat: string) => {
+const ownerPayload = (plat: string) => {
   const payload: OwnerInfo = {
     plat,
     instanceId: hubInstanceId,
@@ -332,81 +347,50 @@ const writeOwnerFile = (plat: string) => {
     startedAt,
     heartbeatAt: Date.now()
   };
-  writeFileSync(ownerFileOf(plat), JSON.stringify(payload), "utf8");
+  return JSON.stringify(payload);
+};
+
+const validPlat = (plat: string) => /^[a-zA-Z0-9_-]{1,64}$/.test(plat);
+const stillOwner = (plat: string) => {
+  if (!owned.has(plat)) return false;
+  const owner = readOwner(plat);
+  return owner?.pid === process.pid && owner.token === serverToken;
 };
 
 const refreshHeartbeat = () => {
   for (const [plat, lockDir] of owned) {
+    const tmp = join(lockDir, `heartbeat-${randomUUID()}.tmp`);
     try {
-      const owner = readOwner(plat);
-      if (owner && Number(owner.pid) !== process.pid) {
-        // 锁被其它进程接管（异常场景）：放弃所有权，避免双 owner
+      writeFileSync(tmp, ownerPayload(plat));
+      if (!stillOwner(plat)) {
         owned.delete(plat);
-        console.error(`[拉单owner] 锁已被其它进程持有，放弃 owner：${plat}`);
+        states.delete(plat);
         continue;
       }
-      if (!existsSync(lockDir)) {
-        owned.delete(plat);
-        continue;
-      }
-      writeOwnerFile(plat);
+      if (!existsSync(join(lockDir, "recovering"))) renameSync(tmp, ownerFileOf(plat));
     } catch (error) {
       console.error(`[拉单owner] 刷新心跳失败 ${plat}`, error);
+    } finally {
+      try { rmSync(tmp, { force: true }); } catch { /* 仅自己的临时文件 */ }
     }
   }
 };
 
-/** 抢锁：锁不存在或持有者已死才接管；持有者存活一律不抢（避免双 owner） */
 const claim = async (plat: string): Promise<boolean> => {
+  if (!validPlat(plat)) return false;
   try {
-    mkdirSync(baseDir(), { recursive: true });
-    const lockDir = lockDirOf(plat);
     await ensureServer();
     if (!startedAt) startedAt = Date.now();
-
-    const tryCreate = () => {
-      try {
-        mkdirSync(lockDir);
-        writeOwnerFile(plat);
-        return true;
-      } catch (error: any) {
-        if (error?.code !== "EEXIST") {
-          console.error(`[拉单owner] 创建锁失败 ${lockDir}`, error);
-        }
-        return false;
-      }
-    };
-
-    if (tryCreate()) {
-      owned.set(plat, lockDir);
-      ensureState(plat);
-      console.warn(`[拉单owner] 成为 owner：${plat} port=${serverPort}`);
-      return true;
+    if (stillOwner(plat)) {
+      refreshHeartbeat();
+      return stillOwner(plat);
     }
-
-    const owner = readOwner(plat);
-    if (owner && Number(owner.pid) === process.pid) {
-      owned.set(plat, lockDir);
-      ensureState(plat);
-      writeOwnerFile(plat);
-      return true;
-    }
-    if (isOwnerAlive(owner)) return false;
-
-    console.warn(
-      `[拉单owner] 清理陈旧锁并接管：${plat} pid=${owner?.pid ?? "unknown"}`
-    );
-    try {
-      rmSync(lockDir, { recursive: true, force: true });
-    } catch {
-      /* 已被其它进程清理 */
-    }
-    if (tryCreate()) {
-      owned.set(plat, lockDir);
-      ensureState(plat);
-      return true;
-    }
-    return false;
+    const dir = lockDirOf(plat);
+    if (!claimLocalLock(dir, ownerPayload(plat), isOwnerAlive)) return false;
+    owned.set(plat, dir);
+    states.delete(plat);
+    ensureState(plat);
+    return true;
   } catch (error) {
     console.error(`[拉单owner] claim 异常 ${plat}`, error);
     return false;
@@ -418,7 +402,7 @@ const release = (plat: string) => {
   if (!lockDir) return;
   try {
     const owner = readOwner(plat);
-    if (owner && Number(owner.pid) === process.pid) {
+    if (owner?.pid === process.pid && owner.token === serverToken && !existsSync(join(lockDir, "recovering"))) {
       rmSync(lockDir, { recursive: true, force: true });
     }
   } catch (error) {
@@ -453,13 +437,14 @@ const doPublish = (params: {
   pulledAt?: number;
   orders: Array<{
     orderNo?: string;
+    pullAccounts?: string[];
     appName?: string;
     appType?: string;
     payload?: unknown;
   }>;
 }) => {
   const { plat, method } = params;
-  if (!owned.has(plat)) {
+  if (!stillOwner(plat)) {
     return { ok: false, reason: "not_owner" };
   }
   const st = ensureState(plat);
@@ -478,11 +463,12 @@ const doPublish = (params: {
     }
     st.seq += 1;
     const rec: OrderRec = {
-      id: `${plat}:${st.seq}`,
+      id: `${plat}:${startedAt}:${process.pid}:${st.seq}`,
       plat,
       method,
       orderNo,
       pullAccount,
+      pullAccounts: item.pullAccounts,
       appName: String(item.appName || ""),
       appType: String(item.appType || ""),
       pulledAt: Number(params.pulledAt) || now,
@@ -552,6 +538,7 @@ const doTake = (params: {
 }) => {
   const st = ensureState(params.plat);
   const now = Date.now();
+  pruneExpired(st, now);
   touchSubscriber(st, params.subscriberKey, params.appType, now);
   const orders = selectOrders(
     st,
@@ -611,6 +598,7 @@ const doPeek = (params: {
 }) => {
   const st = ensureState(params.plat);
   const now = Date.now();
+  pruneExpired(st, now);
   touchSubscriber(st, params.subscriberKey, params.appType, now);
   const orders = selectOrders(
     st,
@@ -685,6 +673,10 @@ const handleHttp = async (req: IncomingMessage, res: ServerResponse) => {
       return;
     }
     const body = JSON.parse((await readBody(req)) || "{}");
+    if (!stillOwner(body.plat)) {
+      sendJson(res, 409, { ok: false, unavailable: true, reason: "not_owner" });
+      return;
+    }
     if (url === "/take") {
       sendJson(res, 200, doTake(body));
       return;
@@ -752,7 +744,7 @@ const callOwner = async (
   path: "/take" | "/ack" | "/peek",
   body: any
 ) => {
-  if (owned.has(plat)) {
+  if (stillOwner(plat)) {
     if (path === "/take") return doTake(body);
     if (path === "/ack") return doAck(body);
     return doPeek(body);
@@ -794,11 +786,12 @@ export const setupPullOwnerHub = (instanceId: string) => {
     ) => {
       const plat = String(params?.plat || "");
       const mode = String(params?.mode || "off");
-      if (!plat || mode === "off") return { role: "off" };
+      if (mode === "off") return { role: "off" };
+      if (!validPlat(plat)) return { role: "none", reason: "invalid_platform" };
 
       const owner = readOwner(plat);
       if (isOwnerAlive(owner)) {
-        if (Number(owner!.pid) === process.pid) {
+        if (stillOwner(plat)) {
           owned.set(plat, lockDirOf(plat));
           ensureState(plat);
           return { role: "owner", port: serverPort };
@@ -847,19 +840,19 @@ export const setupPullOwnerHub = (instanceId: string) => {
 
   ipcMain.handle("pull-owner:take", async (_event, params: any) => {
     const plat = String(params?.plat || "");
-    if (!plat) return { ok: false, unavailable: true, reason: "bad_params" };
+    if (!validPlat(plat)) return { ok: false, unavailable: true, reason: "bad_params" };
     return callOwner(plat, "/take", params);
   });
 
   ipcMain.handle("pull-owner:ack", async (_event, params: any) => {
     const plat = String(params?.plat || "");
-    if (!plat) return { ok: false, unavailable: true, reason: "bad_params" };
+    if (!validPlat(plat)) return { ok: false, unavailable: true, reason: "bad_params" };
     return callOwner(plat, "/ack", params);
   });
 
   ipcMain.handle("pull-owner:peek", async (_event, params: any) => {
     const plat = String(params?.plat || "");
-    if (!plat) return { ok: false, unavailable: true, reason: "bad_params" };
+    if (!validPlat(plat)) return { ok: false, unavailable: true, reason: "bad_params" };
     return callOwner(plat, "/peek", params);
   });
 

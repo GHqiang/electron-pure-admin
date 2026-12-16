@@ -53,6 +53,7 @@ export default class PiaoShengAdapter extends BasePlatformAdapter {
       return res?.rtnData || [];
     } catch (error) {
       this.logger.errorSave("获取待报价订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }
@@ -142,6 +143,7 @@ export default class PiaoShengAdapter extends BasePlatformAdapter {
       return res?.rtnData || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

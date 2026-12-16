@@ -16,12 +16,14 @@ export const resolveMetaKeys = order => {
   const keys = [
     order?.platform_order_no,
     order?.raw_order_no,
+    order?.record_id,
+    order?.plat_order_sn,
+    order?.orderNumber,
+    order?.orderId,
     order?.order_number,
     order?.offer_order_number,
     order?.order_id,
     order?.id,
-    order?.plat_order_sn,
-    order?.record_id,
     order?.in_id,
     order?.code,
     order?.order_sn,
@@ -61,7 +63,7 @@ export const registerTicketPullAccount = ({ plat, rawOrderNo, accountId }) => {
   }
 };
 
-/** 按本轮拉单结果替换某原始订单的候选账号（避免上一轮的旧候选残留） */
+/** 同一原单分批到达时保留冲突，不能让后到的单候选覆盖前一账号 */
 export const setTicketPullAccounts = ({ plat, rawOrderNo, accountIds = [] }) => {
   const raw = String(rawOrderNo ?? "").trim();
   if (!plat || !raw) return;
@@ -70,7 +72,9 @@ export const setTicketPullAccounts = ({ plat, rawOrderNo, accountIds = [] }) => 
   const candidate = (accountIds || [])
     .map(value => String(value ?? "").trim())
     .filter(Boolean);
-  const seen = [];
+  const previous = map.get(key);
+  const seen = previous && Date.now() - previous.updatedAt <= 600000
+    ? [...previous.pullAccounts] : [];
   candidate.forEach(id => {
     if (!seen.includes(id)) seen.push(id);
   });

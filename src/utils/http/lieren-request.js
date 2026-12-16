@@ -44,15 +44,11 @@ instance.interceptors.request.use(
       const creds = accountId
         ? getPlatformRequestCredentials("lieren", config)
         : null;
-      if (accountId && !creds) {
+      if (accountId && (!creds?.lieren_ak || !creds?.lieren_sk)) {
         return Promise.reject(new Error(`猎人平台账号 ${accountId} 凭据缺失`));
       }
-      config.headers.AK =
-        config.data?.lieren_ak ||
-        (creds ? creds.lieren_ak || "" : tokens.userInfo?.lieren_ak);
-      config.headers.SK =
-        config.data?.lieren_sk ||
-        (creds ? creds.lieren_sk || "" : tokens.userInfo?.lieren_sk);
+      config.headers.AK = creds ? creds.lieren_ak : config.data?.lieren_ak || tokens.userInfo?.lieren_ak;
+      config.headers.SK = creds ? creds.lieren_sk : config.data?.lieren_sk || tokens.userInfo?.lieren_sk;
 
       if (config.data?.lieren_ak) {
         delete config.data.lieren_ak;

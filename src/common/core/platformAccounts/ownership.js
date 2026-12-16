@@ -2,16 +2,10 @@
 //
 // 规则：
 // 1. 同一平台同一 platform_order_no 只允许一个中标账号出票；非中标账号看到同一单必须跳过并留痕。
-// 2. 归属证据优先级：已有 claim → 单一拉单账号 → 本机报价台账成功账号唯一 → 服务端 is_deal=1 唯一；
-// 3. 多账号同时看到且无唯一证据时 fail-closed（返回 ambiguous，不猜测、不落 claim、不进入出票队列）。
-
-import svApi from "@/api/sv-api";
-import { getSuccessfulQuoteAccounts } from "./quoteLedger";
+// 2. 只信任与当前配置匹配的可靠归属。报价成功、is_deal 和无来源的旧 claim 不能授权。
+import { getCurrentPlatformAccountId } from "./credentialStore";
+import { getTicketAccountPolicy } from "./accountConfig";
 import { getTicketPullMeta, resolveMetaKeys } from "./ticketMeta";
-import {
-  getCurrentPlatformAccountId,
-  resolvePlatformCredentials
-} from "./credentialStore";
 
 const STORAGE_KEY = "platformTicketOwnership";
 const TTL_MS = 24 * 60 * 60 * 1000;
@@ -93,69 +87,17 @@ const saveClaim = claim => {
   return saved;
 };
 
-const fetchServerQuoteAccounts = async ({ plat, quoteOrderNumber }) => {
-  try {
-    const creds =
-      resolvePlatformCredentials(plat, getCurrentPlatformAccountId()) || {};
-    const baseParams = {
-      user_id: creds.userId || getCurrentPlatformAccountId(),
-      rule: creds.rule,
-      plat_name: plat,
-      order_number: quoteOrderNumber,
-      order_status: 1,
-      page_num: 1,
-      page_size: 50,
-      isNeedTotalNum: 0
-    };
-    let res;
-    try {
-      res = await svApi.queryOfferList({
-        ...baseParams,
-        queryFields: "platform_account,is_deal"
-      });
-    } catch (error) {
-      // DDL 未执行（缺 platform_account 列）时退回只查 is_deal
-      res = await svApi.queryOfferList({
-        ...baseParams,
-        queryFields: "is_deal"
-      });
-    }
-    const rows = res?.data?.offerList || [];
-    const accounts = [];
-    const dealAccounts = [];
-    rows.forEach(row => {
-      const account = String(row?.platform_account || "").trim();
-      if (!account) return;
-      if (!accounts.includes(account)) accounts.push(account);
-      if (String(row?.is_deal) === "1" && !dealAccounts.includes(account)) {
-        dealAccounts.push(account);
-      }
-    });
-    return { accounts, dealAccounts };
-  } catch (error) {
-    console.warn(
-      `[平台账号] 查询服务端报价归属失败 ${plat}/${quoteOrderNumber}`,
-      error?.msg || error?.message || error
-    );
-    return { accounts: [], dealAccounts: [] };
-  }
-};
+// 旧版本的 single_pull_account 也可能来自登录兜底，必须另有真实来源。
+const hasPullProof = claim =>
+  claim?.reason === "single_pull_account" &&
+  claim.candidates?.length === 1 &&
+  String(claim.candidates[0]) === String(claim.ownerAccount) &&
+  String(claim.pullAccount || claim.pull_account || "") === String(claim.ownerAccount);
 
-/**
- * 判定待出票订单的归属账号（并发安全：所有 await 之后再次检查 claim 才落盘）。
- * 成功时写入 order.platform_account / order.quote_order_number 并落 claim。
- * @returns {Promise<{ownerAccount?: string, ambiguous?: boolean, reason: string, detail?: Object}>}
- */
-export const resolveTicketOwner = async order => {
+export const resolveTicketOwner = async (order, { reissue = false } = {}) => {
   ensureLoaded();
   const plat = String(order?.plat_name || "").trim();
-  if (!plat) return { ownerAccount: "", ambiguous: false, reason: "no_platform" };
-  if (order?.isTestOrder) {
-    const id = String(order.platform_account || getCurrentPlatformAccountId() || "");
-    order.platform_account = id;
-    return { ownerAccount: id, ambiguous: false, reason: "test_order" };
-  }
-
+  if (!plat) return { ownerAccount: "", ambiguous: true, reason: "no_platform" };
   const meta = getTicketPullMeta(plat, order);
   const keys = resolveMetaKeys(order);
   const rawOrderNo = String(
@@ -167,95 +109,58 @@ export const resolveTicketOwner = async order => {
   const quoteOrderNumber = String(
     order.order_number || order.offer_order_number || rawOrderNo
   ).trim();
-  const key = claimKey(plat, rawOrderNo);
-
-  // 1. 已有 claim：只认它，换座重出/重复拉取继续沿用同一账号
+  const { accounts, legacy } = getTicketAccountPolicy(plat);
+  const candidates = [...new Set([
+    ...(meta?.pullAccounts || []), order.pull_account, order.pullAccount
+  ].map(id => String(id ?? "").trim()).filter(Boolean))];
+  const deny = reason => ({
+    ownerAccount: "", ambiguous: true, reason,
+    detail: { rawOrderNo, quoteOrderNumber, candidates }
+  });
+  if (!accounts.length) return deny("invalid_ticket_accounts");
+  const policy = JSON.stringify([legacy, accounts.slice().sort()]);
   const existing = findClaimForOrder(plat, meta, keys);
-  if (existing?.ownerAccount) {
-    order.platform_account = String(existing.ownerAccount);
+  if (existing?.state === "ticketed" && !reissue) return deny("already_ticketed");
+  if (order._ticketPolicy && order._ticketPolicy !== policy) {
+    return deny("ticket_accounts_changed");
+  }
+  if (candidates.length > 1) return deny("conflicting_pull_accounts");
+  if (candidates.some(id => !accounts.includes(id))) return deny("non_winner_pull");
+
+  const verified = hasPullProof(existing) && existing.rawOrderNo === rawOrderNo;
+  const prior = verified ? String(existing.ownerAccount) : "";
+  if (prior && candidates.length && candidates[0] !== prior) {
+    return deny("conflicting_pull_history");
+  }
+  if (prior && !accounts.includes(prior)) return deny("owner_not_configured");
+  const reusable = prior && (!existing.policy || existing.policy === policy);
+  const pullAccount = candidates[0] || (reusable ? prior : "");
+  const fallback = accounts.length === 1 && accounts[0] === getCurrentPlatformAccountId();
+  const ownerAccount = pullAccount || (fallback ? accounts[0] : "");
+  if (!ownerAccount) return deny("missing_ticket_pull");
+  if (existing?.state === "ticketed" && String(existing.ownerAccount) !== ownerAccount) {
+    return deny("ticketed_owner_conflict");
+  }
+  if (order.platform_account && String(order.platform_account) !== ownerAccount) {
+    return deny("order_account_conflict");
+  }
+  const reason = pullAccount ? "single_pull_account" : "legacy_current";
+  order._ticketPolicy = policy;
+  if (reusable && existing.policy === policy) {
+    order.platform_account = ownerAccount;
     order.quote_order_number = quoteOrderNumber;
-    return {
-      ownerAccount: String(existing.ownerAccount),
-      ambiguous: false,
-      reason: "existing_claim"
-    };
+    return { ownerAccount, ambiguous: false, reason: "verified_claim" };
   }
-
-  // 2. 候选拉单账号；没有元数据时用订单携带/当前登录账号兜底
-  const rawCandidates = meta?.pullAccounts?.length
-    ? meta.pullAccounts
-    : [order.pull_account || order.platform_account || getCurrentPlatformAccountId()];
-  const candidates = [...new Set(rawCandidates.map(v => String(v || "").trim()).filter(Boolean))];
-  if (!candidates.length) {
-    return {
-      ownerAccount: "",
-      ambiguous: true,
-      reason: "no_candidate_account",
-      detail: { rawOrderNo, quoteOrderNumber, candidates }
-    };
-  }
-
-  let ownerAccount = "";
-  let reason = "";
-  if (candidates.length === 1) {
-    ownerAccount = candidates[0];
-    reason = "single_pull_account";
-  } else {
-    // 3. 本机报价台账中成功报价的账号（与候选取交集）
-    const localSuccess = getSuccessfulQuoteAccounts(plat, quoteOrderNumber).filter(
-      account => candidates.includes(account)
-    );
-    if (localSuccess.length === 1) {
-      ownerAccount = localSuccess[0];
-      reason = "unique_local_quote_success";
-    } else {
-      // 4. 服务端报价记录（is_deal=1 唯一；或平台账号唯一成功记录）
-      const server = await fetchServerQuoteAccounts({ plat, quoteOrderNumber });
-      const fresh = findClaimForOrder(plat, meta, keys);
-      if (fresh?.ownerAccount) {
-        order.platform_account = String(fresh.ownerAccount);
-        order.quote_order_number = quoteOrderNumber;
-        return {
-          ownerAccount: String(fresh.ownerAccount),
-          ambiguous: false,
-          reason: "existing_claim_after_await"
-        };
-      }
-      const deals = server.dealAccounts.filter(account => candidates.includes(account));
-      if (deals.length === 1) {
-        ownerAccount = deals[0];
-        reason = "unique_server_deal";
-      } else {
-        const serverAccounts = server.accounts.filter(account => candidates.includes(account));
-        if (serverAccounts.length === 1) {
-          ownerAccount = serverAccounts[0];
-          reason = "unique_server_quote_account";
-        }
-      }
-    }
-  }
-
-  if (!ownerAccount) {
-    return {
-      ownerAccount: "",
-      ambiguous: true,
-      reason: "ambiguous_ticket_ownership",
-      detail: {
-        rawOrderNo,
-        quoteOrderNumber,
-        candidates,
-        localSuccess: getSuccessfulQuoteAccounts(plat, quoteOrderNumber)
-      }
-    };
-  }
-
   const saved = saveClaim({
     plat,
     rawOrderNo,
     quoteOrderNumber,
     ownerAccount,
-    candidates,
-    state: "claimed",
+    candidates: pullAccount ? [pullAccount] : [],
+    pullAccount,
+    proofVersion: 3,
+    policy,
+    state: existing?.state === "ticketed" ? "ticketed" : "claimed",
     reason,
     at: Date.now()
   });

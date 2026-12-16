@@ -19,7 +19,7 @@ import {
   registerPullOwnerPlatform,
   wrapAdapterListMethods
 } from "./pullOwner/index.js";
-import { ensurePlatformAccounts } from "./platformAccounts/accountService.js";
+import { ensurePlatformAccounts, loadTicketAccounts } from "./platformAccounts/accountService.js";
 import { resolveTicketOwner } from "./platformAccounts/ownership.js";
 import { createAccountView } from "./platformAccounts/requestContext.js";
 const dictStore = dictTable();
@@ -89,7 +89,8 @@ export default class BaseOrderFetcher {
       const failLogsBefore = countFetchFailLogs(this.logger);
       await this.fetchOrders();
       // T0-5：本轮从本机分发取到的订单批量 ACK（未 ACK 由 hub 租约到期重放）
-      flushPullDispatchAck(this.platName);
+      flushPullDispatchAck(this.platName, "fetchStayConfirmList");
+      flushPullDispatchAck(this.platName, "fetchTicketOrderList");
       const failLogsAfter = countFetchFailLogs(this.logger);
       // 一轮拉单完成即刷新心跳（无论是否拉到订单）；fetchOrders 挂起/卡死时
       // 心跳不再刷新 → 超过阈值触发"无拉单日志"告警
@@ -158,6 +159,31 @@ export default class BaseOrderFetcher {
     }
   }
 
+  async resolveConfirmationOwner(order) {
+    const initial = await resolveTicketOwner(order);
+    if (!initial.ownerAccount) return initial;
+    const ready = await loadTicketAccounts(this.platName, [initial.ownerAccount]);
+    if (!ready.length) return { ownerAccount: "", reason: "ticket_credentials_missing" };
+    return resolveTicketOwner(order);
+  }
+
+  async reportUnverifiedConfirmation(order, reason) {
+    const number = order.platform_order_no || order.order_number || order.in_id;
+    const key = `${this.platName}|${number}`;
+    const alerts = window.__ticketOwnershipAlertAt ||= new Map();
+    const now = Date.now();
+    if (alerts.has(key) && now - alerts.get(key) < 300000) return;
+    alerts.set(key, now);
+    if (alerts.size > 500) alerts.delete(alerts.keys().next().value);
+    await this.logOrderEvent(order, "error", "跳过确认接单", { number, reason });
+    if (reason === "already_ticketed" || this.isTestOrder) return;
+    sendWxPusherMessage({
+      orderInfo: { ...order, order_number: number },
+      failReason: `中标账号归属未核实（${reason}），已跳过确认接单`,
+      transferTip: "请人工核对中标账号与订单状态"
+    }).catch(() => {});
+  }
+
   /**
    * 发送新订单消息
    * @param {Object} order - 订单信息
@@ -186,18 +212,10 @@ export default class BaseOrderFetcher {
         for (attempt = 1; attempt <= maxConfirmRetries; attempt++) {
           try {
             // T0-6：先确定中标归属账号，再用该账号确认接单（不能用默认登录账号）
-            let accountId = String(
-              order.platform_account ||
-                (
-                  await resolveTicketOwner(order)
-                )?.ownerAccount ||
-                ""
-            );
+            const { ownerAccount: accountId, reason } = await this.resolveConfirmationOwner(order);
             if (!accountId) {
-              logger.warnSave("待出票订单归属不明确，跳过猎人确认接单", {
-                order_number: order.order_number
-              });
-              throw new Error("ticket_owner_ambiguous");
+              await this.reportUnverifiedConfirmation(order, reason);
+              return;
             }
             const confirmAdapter = createAccountView(
               this.platformAdapter,

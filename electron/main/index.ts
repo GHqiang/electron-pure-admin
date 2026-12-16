@@ -10,8 +10,8 @@ import {
   unlink
 } from "node:fs/promises";
 // 实例锁需要同步原子操作（mkdir 互斥 + 同步等待），与上方异步落盘日志分开引入
-import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { claimLocalLock, sharedDeviceId } from "./localIdentity";
 import {
   type MenuItem,
   type MenuItemConstructorOptions,
@@ -100,42 +100,9 @@ if (instanceAppType) {
 // ---------- 设备标识 / 实例标识（T0-4 运行配置维度）----------
 // deviceId 必须是机器级标识：同一台机器的多个 app_type 实例要共用同一个 deviceId，
 // 因此不能落在各实例的 userData（localStorage 按实例隔离）里，统一写 %APPDATA%/electron-pure-admin/device.json。
-const resolveDeviceId = () => {
-  const deviceFile = join(
-    app.getPath("appData"),
-    "electron-pure-admin",
-    "device.json"
-  );
-  try {
-    if (existsSync(deviceFile)) {
-      const saved = String(
-        JSON.parse(readFileSync(deviceFile, "utf8"))?.deviceId || ""
-      ).trim();
-      if (/^[A-Za-z0-9._:-]{1,64}$/.test(saved)) return saved;
-    }
-  } catch (error) {
-    console.warn("[实例隔离] 读取 device.json 失败，将重新生成", error);
-  }
-  const generated = `d-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-  try {
-    mkdirSync(dirname(deviceFile), { recursive: true });
-    writeFileSync(
-      deviceFile,
-      JSON.stringify(
-        { deviceId: generated, createdAt: new Date().toISOString() },
-        null,
-        2
-      ),
-      "utf8"
-    );
-  } catch (error) {
-    // 写不进去也不能阻断启动：退化为本进程临时设备号，只影响配置维度，不影响报价/出票
-    console.warn("[实例隔离] 写入 device.json 失败，使用临时设备号", error);
-  }
-  return generated;
-};
-
-const instanceDeviceId = resolveDeviceId();
+const instanceDeviceId = sharedDeviceId(
+  join(app.getPath("appData"), "electron-pure-admin", "device.json")
+);
 // 实例标识 = 设备 + app_type（一个实例只跑一个 app_type），与服务端 run_instance 唯一键对应
 const instanceId = `${instanceDeviceId}-${instanceAppType || "default"}`;
 
@@ -143,15 +110,9 @@ const instanceId = `${instanceDeviceId}-${instanceAppType || "default"}`;
 // 默认实例：沿用 Electron 单例锁，行为与改造前完全一致（老客户端零影响）。
 // 新实例：不依赖 Electron 单例锁——其作用域（是否随 userData 分离）未在官方声明中承诺，
 //         改为实例 userData 内的自管锁：锁目录随 userData 天然按 app_type 隔离。
-// 互斥原语用 mkdir（原子且互斥）；持有者信息写进锁目录内的 owner.json。
-// 不用“创建文件 + 再写内容”：那会留下“文件已存在但内容为空”的窗口，
-// 并发启动者可能把空文件误判为损坏锁而删除接管，导致同 app_type 双实例。
+// 先写完整 owner.json，再原子发布目录。
 const INSTANCE_LOCK_DIR = "instance.lock";
 const INSTANCE_LOCK_OWNER = "owner.json";
-// 锁目录已存在但 owner.json 尚未写完时的等待上限与步长
-const LOCK_OWNER_WAIT_MS = 1000;
-const LOCK_OWNER_WAIT_STEP_MS = 100;
-
 /** 进程是否存活（Windows 下对无权限进程 kill(pid, 0) 抛 EPERM，视为存活） */
 const isProcessAlive = (pid: number) => {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -163,79 +124,12 @@ const isProcessAlive = (pid: number) => {
   }
 };
 
-/** 同步等待（仅主进程启动阶段取锁用，避免把启动流程改成异步） */
-const sleepSync = (ms: number) => {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-};
-
-/** 读取锁持有者信息；未写完或已损坏返回 null */
-const readLockOwner = (ownerPath: string) => {
-  try {
-    return JSON.parse(readFileSync(ownerPath, "utf8"));
-  } catch {
-    return null;
-  }
-};
-
-/**
- * 获取实例自管锁
- * @returns true=获得锁；false=同 app_type 已有存活实例或锁异常，本次启动应退出
- */
-const acquireInstanceLock = (appType: string) => {
-  const userData = app.getPath("userData");
-  const lockDir = join(userData, INSTANCE_LOCK_DIR);
-  const ownerPath = join(lockDir, INSTANCE_LOCK_OWNER);
-  const payload = JSON.stringify({
-    pid: process.pid,
-    appType,
-    startTime: Date.now()
-  });
-
-  // mkdir 不带 recursive：目录已存在即抛 EEXIST，天然互斥
-  const tryCreate = () => {
-    try {
-      mkdirSync(userData, { recursive: true });
-      mkdirSync(lockDir);
-      writeFileSync(ownerPath, payload);
-      return true;
-    } catch (error: any) {
-      if (error?.code !== "EEXIST") {
-        // fail-closed：拿不到锁就不放行，避免同 app_type 出现双实例
-        console.error(`[实例隔离] 创建实例锁失败 ${lockDir}`, error);
-      }
-      return false;
-    }
-  };
-
-  if (tryCreate()) return true;
-
-  // 锁目录已存在：可能是持有者尚未写完 owner.json，限时等待后再判定
-  const deadline = Date.now() + LOCK_OWNER_WAIT_MS;
-  let owner = readLockOwner(ownerPath);
-  while (!owner && Date.now() < deadline) {
-    sleepSync(LOCK_OWNER_WAIT_STEP_MS);
-    owner = readLockOwner(ownerPath);
-  }
-
-  if (owner && isProcessAlive(Number(owner?.pid))) {
-    console.warn(
-      `[实例隔离] app_type=${appType} 已有实例在运行 pid=${owner?.pid}，本次启动退出`
-    );
-    return false;
-  }
-
-  console.warn(
-    owner
-      ? `[实例隔离] 清理陈旧实例锁 pid=${owner?.pid}`
-      : "[实例隔离] 实例锁缺少持有者信息（等待超时），按陈旧锁处理"
+const acquireInstanceLock = (appType: string) =>
+  claimLocalLock(
+    join(app.getPath("userData"), INSTANCE_LOCK_DIR),
+    JSON.stringify({ pid: process.pid, appType, startTime: Date.now() }),
+    owner => isProcessAlive(Number(owner.pid))
   );
-  try {
-    rmSync(lockDir, { recursive: true, force: true });
-  } catch {
-    /* 已被其他进程清理 */
-  }
-  return tryCreate();
-};
 
 /** 退出时释放自己持有的实例锁（仅清理 pid 属于自己的锁） */
 const releaseInstanceLock = () => {

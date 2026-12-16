@@ -34,7 +34,7 @@ instance.interceptors.request.use(
     const creds = accountId
       ? getPlatformRequestCredentials("shoutu", config)
       : null;
-    if (accountId && !creds?.token) {
+    if (accountId && (!creds?.token || (!config.url.startsWith("/seller-api") && !creds.subToken))) {
       return Promise.reject(new Error(`守兔平台账号 ${accountId} 凭据缺失`));
     }
     const token = (creds ? creds.token : tokens.shoutuToken) || "";

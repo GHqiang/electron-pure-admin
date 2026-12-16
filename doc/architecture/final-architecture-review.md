@@ -104,7 +104,7 @@
    - 每个实例必须使用独立 `userData` 目录：登录列表 `loginInfoList`、平台规则/token 表、队列启动快照、`platTokens` store 都落在同一份本地存储，共用会互相覆盖；
    - 实例需带 `instanceId` + `appType` + 独立启动参数；每台机器多实例的内存/CPU 需实测。
 10. **并发=1 是业务要求，但不等于“可以直接开”**：
-    - 开启 `on` 前必须用 `observe` 采集 per-app_name 到达率、服务时间、`gate_wait_ms`、排队过期率、出票占用时长，并满足准入阈值（**阈值建议值见 4.6**，由本文给出，需用实测数据校准）；
+    - observe 只评估到达率、服务时间、并发超限、出票占比。等待、过期、队列峰值为零不代表达标，模拟须单列。评估通过后仅选一个 app_name 开启 on，实测等待、过期率、队列峰值、报价成功率与超时率，达标再逐步放量，超限立即回滚，禁止自动提高并发。
     - 需具备等待上限、过期放弃、aging；`on` 模式异常不得继续 fail-open；
     - 不因代码允许 1～8 并发就自行放宽；容量不足时按 4.6 的降级顺序处理。
 11. **平台双账号：地位对等，两个账号都要报价、都要拉待出票，中标账号全流程出票**：
@@ -208,7 +208,7 @@
 | P0-9 | 多实例前置未解决 | Electron 单例锁会阻止多开；`loginInfoList`/规则 token 表/队列快照/`platTokens` 共用同一本地存储 | 解除或按实例隔离单例锁；每实例独立 `userData` + `instanceId` + `appType` + 独立启动参数；实测多实例内存/CPU |
 | P0-10 | 拉单会被同机多进程放大 | 若每个 app_type 进程各自启动平台拉单，同平台账号会被多进程重复拉单，水位线为进程内变量 | 每设备每平台唯一拉单 owner + 本机按 app_type 分发；定义非本机 active app_type 订单处理、owner 崩溃与重启去重、水位线是否持久化 |
 | P0-11 | 缺少双活检测（本期人工为主） | 接管时旧机可能仍用同一 session 写操作 | 本期：人工 runbook + 归属/心跳**仅记录与告警**（不阻断启动）；自动冲突校验与一键切换为增强项，后续再做 |
-| P0-12 | 平台双账号改造未完成 | 凭据来自 `userInfo`、`platTokens` 每平台单 token；两个账号都要报价、都要拉待出票、中标账号全流程出票 | 多账号 token 上下文（按 `platform_account` 取用）；待出票跨账号去重与归属判定；报价记录持久化中标账号（两个账号权限已确认完整） |
+| P0-12 | 平台双账号改造未完成 | 凭据来自 `userInfo`、`platTokens` 每平台单 token；两个账号都要报价、都要拉待出票、中标账号全流程出票 | 多账号 token 上下文（按 `platform_account` 取用）；待出票跨账号去重与归属判定；报价记录按尝试保存账号，出票按 §9.10 核验（两个账号权限已确认完整） |
 
 ### 3.2 P1：性能/命中率/灰度待优化
 
@@ -220,7 +220,7 @@
 | P1-4 | `memberPriceCacheMode` 是全局配置，难按系列灰度 on | 当前全部 app_type 同为 shadow；全部 on 会影响所有系列 | 增加按 app_type/app_name 覆盖 mode/TTL（或等效灰度机制）；逐系列 shadow→on |
 | P1-5 | `offerTimeoutGuardMode=off` | 超时治理未启用；数值化 bug 已修 | **已确认直接 `on`**（不做 observe 过渡）；保留回滚开关与监控，回滚判据见 9.12 |
 | P1-6 | `offerAppGateMode=off` | 通道未启用 | 修复 P0-1/P0-2 后先 observe，再按 app_name 灰度 on |
-| P1-7 | 出票成功缓存失效顺序 | 当前在 gate 释放后 `saveTicketRecord` 才清缓存 | 把失效前置到 gate 内/释放前；按 app_name 清理；失败/超时不清成功缓存 |
+| P1-7 | 出票成功缓存失效顺序 | 当前在 gate 释放后 `saveTicketRecord` 才清缓存 | 把失效前置到 gate 内/释放前；按 app_name 清理；普通失败/超时不清成功缓存 |
 
 ### 3.3 P2 / 暂缓
 
@@ -281,35 +281,22 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
   "userDataDir": "D:/ticket-client/userData/device-9-wanda",
   "configVersion": 1,
   "activeAppTypes": ["wanda_applet", "ume_h5"],
-  "platforms": {
-    "lieren": {
-      "pullAccounts": ["main"],
-      "pullOwner": "device-9-wanda",
-      "quoteAccounts": ["main", "secondary"],
-      "allowedAppTypes": ["wanda_applet", "ume_h5"]
-    },
-    "sheng": {
-      "pullAccounts": ["sheng_main"],
-      "quoteAccounts": ["sheng_main"],
-      "allowedAppTypes": ["wanda_applet"]
-    }
-  },
+  "platform.lieren.quotePullAccounts": [9],
+  "platform.lieren.ticketPullAccounts": [9, 10],
+  "platform.lieren.quoteAccounts": [9, 10],
+  "platform.lieren.pullOwner": "device-9-wanda",
   "loginPlatformMap": {
     "*": "*"
   },
-  "gate": {
-    "enabled": true,
-    "concurrency": 1,
-    "maxWaitMs": 0,
-    "expireDropEnabled": false,
-    "agingEnabled": true,
-    "failClosed": true,
-    "ticketHoldMonitor": true
-  }
+  "offerAppGateMode": "observe",
+  "offerAppGateTicketEnabled": true,
+  "gate.maxWaitMs": 0,
+  "gate.agingEnabled": true,
+  "gate.failClosed": true
 }
 ```
 
-> `gate.concurrency` 固定为 1（业务要求）。并发=1 下不存在“给报价预留并行槽位”的方案，因此不设 `ticketReserveSlots`；改为监控出票占用 gate 时长与占比，必要时由业务评估是否放宽。
+> 以上为实例标识与配置的组合示例，配置按键发布。每个 app_name 并发固定 1。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -318,20 +305,19 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 | `appType` | 必填 | 本实例唯一运行的 app_type |
 | `userDataDir` | 必填 | 实例独立 userData 目录；多实例共用会互相覆盖登录/规则/快照 |
 | `activeAppTypes` | 必填 | 本机正常运行的 app_type 集合；两机互斥 |
-| `platforms.<platform>.quotePullAccounts` | `[账号A]` | 报价拉单账号；**按配置，本期每平台 1 个**（另一账号凭订单号报价）；后续可扩展双账号（如省平台，需合并去重） |
-| `platforms.<platform>.ticketPullAccounts` | `[账号A, 账号B]` | **待出票拉单账号；两个账号都拉** |
-| `platforms.<platform>.pullOwner` | 必填 | 本机该平台的拉单 owner 实例；每平台唯一 |
-| `platforms.<platform>.quoteAccounts` | 全部账号 | 报价账号；未拉单账号可凭订单号报价 |
-| `platforms.<platform>.ticketAccountRule` | `winner` | **中标账号出票**（固定规则）；需报价记录持久化 `platform_account` |
-| `platforms.<platform>.allowedAppTypes` | 默认 activeAppTypes | 本机该平台拉单后允许处理的 app_type 过滤 |
+| `platform.<plat>.quotePullAccounts` | `[账号A]` | 报价拉单账号；**按配置，本期每平台 1 个**（另一账号凭订单号报价）；后续可扩展双账号（如省平台，需合并去重） |
+| `platform.<plat>.ticketPullAccounts` | `[账号A, 账号B]` | **待出票拉单账号；两个账号都拉** |
+| `platform.<plat>.pullOwner` | 必填 | 本机该平台的拉单 owner 实例；每平台唯一 |
+| `platform.<plat>.quoteAccounts` | 全部账号 | 报价账号；未拉单账号可凭订单号报价 |
+| `platform.<plat>.allowedAppTypes` | 默认 activeAppTypes | 本机该平台拉单后允许处理的 app_type 过滤 |
 | `loginPlatformMap` | `{"*":"*"}` | 登录/会员卡按平台映射；默认全平台可用；可指定 app_name + platform 的登录集合 |
-| `gate.enabled/concurrency` | true/1 | app_name 应用级通道；每个 app_name 并发=1 |
-| `gate.maxWaitMs` | 待定 | 等待上限；超时后的订单去向需定义（重试/丢弃/记录） |
+| `offerAppGateMode` | off | off / observe / on，单影院并发固定 1 |
+| `gate.maxWaitMs` | 0 | 0 不限制，正值为等待上限 |
 | `gate.expireDropEnabled` | false | 剩余时间不足以完成报价时是否放弃（需记录放弃原因） |
 | `gate.agingEnabled` | true | 等待队列 aging，避免长等待者饥饿 |
 | `gate.failClosed` | true | on 模式获取 gate 异常时拒绝放行（当前实现为 fail-open） |
 | `gate.ticketHoldMonitor` | true | 出票占用 gate 时长监控 |
-| `capacityGuard` | 待定 | 开启 `on` 的准入阈值（到达率/服务时间/等待时间/排队过期率） |
+| `gate.capacityGuard.*` | 见 schema | 两阶段评估见 §4.6 |
 
 ### 4.4 平台拉单与报价账号
 
@@ -342,7 +328,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 - 订单记录带 `platform`、`source_account`（可选）、`platform_order_no`、`pull_account`；
 - **待出票订单必须去重与归属判定（本期必做）**：
   - 去重键：`platform_order_no`（含账号维度）；
-  - 归属：按报价记录中的中标 `platform_account` 判定由哪个账号出票；**同一订单只能由中标账号出票一次**；
+  - 平台已确认待出票列表按账号独占。真实拉单元数据 ticketMeta / pullAccount 的唯一账号即中标者，即使配置双账号也立即认领，不等齐、不另取中标字段。双候选、来源相互矛盾、非配置账号均跳过并告警。缺来源时双账号不猜测，单账号仅允许与配置一致的登录账号兜底。报价成功及 is_deal 仅供排查。
   - 非中标账号看到同一订单时跳过并记录，不得重复锁座/支付；
   - 跨机器：两机 `activeAppTypes` 互斥，非本机负责系列的订单拉回后直接丢弃、不进入出票逻辑，**正常态不存在跨机重复出票**；仅人工接管窗口（两机同时跑同一 app_type）存在双活风险，由 4.10 runbook 覆盖；
 - 报价拉单的双账号合并去重仍为后续能力（已确认两账号订单集存在差异）；
@@ -359,6 +345,8 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 - 省平台限时单权限会动态变化（3日/7日规则见第 1.3 节），拉单账号/权限状态可通过配置/人工观察调整，不硬编码。
 
 ### 4.5 登录信息按平台配置
+
+loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默认 {"*":"*"} 沿用原流程。显式限制无可用登录或没有匹配项且无通配时，拒绝本次操作、记录原因并提示，禁止回退到未授权登录。报价、锁座、出票、换号及手工入口统一校验，不改变服务端登录可见性。
 
 - 默认 `loginPlatformMap` 为 `* → *`：所有平台默认都能用所有登录信息；
 - 原因：同一 app_name 下已有应用级串行通道，同一 app_name 的各平台队列不会并发；不同 app_name 之间使用各自影院系列资源；
@@ -408,12 +396,13 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
   1. 清对应 app_name 缓存（及必要的本地额度更新）；
   2. 持久化/记录出票成功状态；
   3. 再释放 gate；
-- 失败/超时不失效成功缓存（按原失败语义）。
+
+仅同上下文确认的价格 diff 独立清除对应影院缓存，即使随后失败或超时。仅告警，不阻断、不重取、不重报。context_changed、skipped、普通失败或超时均不触发失效。出票成功仍在 gate 内失效、更新额度、持久化后释放。
 
 **灰度**：
 
 - 先 `offerAppGateMode=observe` 统计每个 app_name 的并发峰值/超限/等待时间，**并采集到达率、服务时间分布（p50/p95/max）、`gate_wait_ms` 分布、排队过期率、出票占用时长占比**；
-- 达到业务确认的准入阈值后，再按 app_name 逐一 `on`（默认 `offerAppGateConcurrency=1`、`offerAppGateTicketEnabled=1`）；不达标继续 observe/off，或走业务确认的降级策略；
+- observe 只评估到达率、服务时间、并发超限、出票占比。等待、过期、队列峰值为零不代表达标，模拟须单列。评估通过后仅选一个 app_name 开启 on，实测等待、过期率、队列峰值、报价成功率与超时率，达标再逐步放量，超限立即回滚，禁止自动提高并发。
 - 监控：`device_id`、`app_type`、`app_name`、`active`、`waiting`、`maxConcurrent`、`observeExceeded`、`gate_wait_ms`、`gate_hold_ms`、`preempt_count`；
 - 不要按 app_type 系列统一串行/统一并发；同一个 app_type 下不同 app_name 互不影响。
 
@@ -430,7 +419,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 | 报价成功率 | 相对 observe 基线下降 ≤ 1 个百分点 | |
 | 超时率 | 相对基线上升 ≤ 0.5 个百分点 | |
 
-**降级顺序（容量不足时，按序执行并记录）**：
+**容量超限立即回滚该影院，记录指标。以下仅供回滚后评估，改变并发或分 gate 须另行决策。**
 
 1. 开启 aging + 过期放弃（丢弃并记录原因，计入指标）；
 2. 该 app_name 并发放宽到 2（需业务确认；注意 session 级并发与风控风险）；
@@ -452,7 +441,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 
 #### 4.7.2 TTL 与灰度（待实施）
 
-- L1 TTL：用户已决定 `memberPriceCacheTtlMsByAppType` 从 `{"*":90000}` 调到 **`{"*":300000}`（300 秒）**；尚未实施；
+- L1 目标通过 memberPriceCacheL1TtlMs=300000 发布，L0 用 memberPriceCacheL0TtlMs=90000，字典不变。
 - L0 上下文 TTL：**已确认保持 `{"*":90000}`（90 秒）**，不随 L1 一并调到 300 秒（L0 含场次/座位/价格相关上下文，风险高于 L1）；
 - 增加按 app_type/app_name 的 mode/TTL 覆盖能力，实现按系列灰度；
 - 灰度流程：
@@ -485,7 +474,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
   - 上下文：影院/场次/分区/票数/登录/session/card/pricePolicy；
   - 结果分类：`same / diff / context_changed / skipped`；
 - **已确认：发现 diff 只记录告警，不阻断、不重新取价、不重报**；先埋点积累样本，后续再评估是否需要阻断；
-- 提交前/提交后 diff 均告警 + 清本机缓存 + 留证；
+- 提交前/提交后同上下文确认的 diff 均告警 + 清本机缓存 + 留证；
 - **取真实会员价的方式（本期需确定实现口径）**：
   - 候选 A：出票前用同一上下文（影院/场次/分区/票数/session/card/pricePolicy）调用一次实时会员价接口，与报价单价比对；
   - 候选 B：用锁座/订单返回的实付明细（按座位单价）核对，避免“总价 ÷ 票数”的均价误判（凤凰、UME 等按票数选座的系列尤其明显）；
@@ -520,7 +509,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
   - 可选增强（不阻塞本期）：实例归属/心跳表（`device_id`、`instance_id`、`app_type`、`pid`、`status`、`last_heartbeat`、`config_version`），**仅用于记录与告警，不阻断启动**；
   - 若实现心跳，同一 app_type 冲突时只告警；防双活仍以人工流程为准；
 - 故障接管流程（人工执行；若已实现归属/心跳记录，则以记录辅助判断）：
-  - 停故障机/确认失联 → 备机加载全量 app_type 配置 → 启动进程 → 验证拉单/登录/出票/缓存冷启动；
+  - 跨机接管必须先确认旧机全部写入已停止、在途已核对，失联或心跳过期均不足以接管。心跳仅告警。同机 owner 可按本机锁接管拉单，不转移跨机业务归属。
   - 备机缓存为空，先实时取价，安全；
   - 必须防双活：同一 app_type/app_name 不能两台机器同时运行；旧主机不可继续使用同一登录做写操作；
   - 登录信息/规则/配置在两台机器可用；接管后刷新 session；
@@ -563,7 +552,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 
 1. Electron 多实例：解除/参数化单例锁，实例独立 `userData`，`instanceId`/`appType`/启动参数（P0-9）；
 2. 拉单 owner：每设备每平台唯一 owner + 本机按 app_type 分发；确定水位线持久化与 owner 重启去重、非本机 active app_type 订单处理（P0-10）;
-3. 平台双账号改造：多账号 token 上下文、两个账号都报价、待出票两个账号都拉取、跨账号去重与归属判定、中标账号全流程出票、报价记录持久化中标账号（P0-12）；
+3. 平台双账号改造：多账号 token 上下文、两个账号都报价、待出票两个账号都拉取、跨账号去重与归属判定、中标账号全流程出票、报价记录按尝试保存账号，出票按 §9.10 核验（P0-12）；
 4. gate `observe` 容量数据采集：到达率、服务时间、`gate_wait_ms`、排队过期率、出票占用时长；
 5. 双活：人工 runbook 定稿；可选实现归属/心跳记录与告警（不阻断启动）（P0-11）；
 6. 埋点：先补客户端上报已有列，再做 schema/白名单增量（P0-8）；
@@ -583,7 +572,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 
 ### 第 2 批：灰度启用
 
-1. `offerAppGateMode=observe` → 达到 4.6 准入阈值（实测校准）后按 app_name 逐一 `on`（每 app_name 并发=1；ticket enabled=1）；不达标继续 observe/off 或按 4.6 降级顺序处理；
+1. observe 只评估到达率、服务时间、并发超限、出票占比。等待、过期、队列峰值为零不代表达标，模拟须单列。评估通过后仅选一个 app_name 开启 on，实测等待、过期率、队列峰值、报价成功率与超时率，达标再逐步放量，超限立即回滚，禁止自动提高并发。
 2. L1 TTL 300 秒（L0 暂留 90 秒）；
 3. `memberPriceCacheMode` 按 app_type/app_name 灰度 `on`（需混合模式配置）；
 4. `ticket_num` 逐系列验证后再决定是否移出 key；
@@ -734,12 +723,12 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 
 | 配置 | 维度 | 说明 |
 |---|---|---|
-| `gate.mode` / `concurrency`(固定 1) / `ticketEnabled` | 全局 + app_type/app_name 覆盖 | 现有字典项 + 新表覆盖 |
-| `gate.maxWaitMs` / `expireDropEnabled` / `agingEnabled` / `failClosed` | app_name | 新增 |
+| `offerAppGateMode` / `offerAppGateTicketEnabled` | 全局和局部覆盖 | 并发固定 1 |
+| `gate.maxWaitMs` / `gate.expireDropEnabled` / `gate.agingEnabled` / `gate.failClosed` | 含 app_name | 新增 |
 | `gate.capacityGuard.*`（4.6 阈值） | app_name | 新增 |
-| `memberPriceCacheMode` / `L1 TTL`(300s) / `L0 TTL`(90s) / `ticketNumInKey` | app_type / app_name | 现有字典项 + 覆盖 |
+| memberPriceCacheMode / memberPriceCacheL1TtlMs / memberPriceCacheL0TtlMs / memberPriceCacheTicketNumInKey | 含 app_type / app_name | 新表覆盖 |
 | `offerTimeoutGuardMode` / `offerTimeoutGuardApps` / `offerSubmitReserveMs` / `offerHandleTimeout` | 全局 / app_name 名单 | 现有字典项 |
-| `platforms.<plat>.pullAccounts`(本期 1 个) / `pullOwner` / `quoteAccounts` / `allowedAppTypes` | 设备 × 平台 | 新增 |
+| platform.<plat>.quotePullAccounts / ticketPullAccounts / pullOwner / backupPullOwner / quoteAccounts / allowedAppTypes / pullOwnerMode | 设备 × 平台 | 报价拉单 1 个，待出票 2 个 |
 | `loginPlatformMap` | app_name × platform | 新增 |
 | `deviceId` / `instanceId` / `appType` / `userDataDir` / `activeAppTypes` | 设备 / 实例 | 新增（userDataDir 仅本机生效，服务端只存记录） |
 | 观测开关：shadow 采样、埋点、出票核对（仅告警） | 全局 / 系列 | 新增 |
@@ -771,7 +760,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 - **已确认规则**：平台 2 个账号地位对等，**两个账号都要报价、都要拉待出票**；**哪个账号中标，出票流程就全程用这个账号**；**两个账号的报价与出票权限均完整**（生产实际运行账号），无需额外验证；
 - **换号换的是影院登录账号/session**（`BaseBuyTicket.js:401` 换号/转单降级、`appUserInfo.js:111` 放开换号），与平台账号无关，不能用来解决平台账号权限问题；
 - 出票阶段的**平台侧操作**（平台解锁座位 `BaseBuyTicket.js:116`、转单、取消订单等）必须使用中标账号凭据；当前每平台只有一套平台 token（`platTokens`），需做**多账号 token 上下文**改造（按 `platform_account` 取用）；
-- 报价记录必须持久化中标 `platform_account`，出票时据此选择凭据与归属；
+- 报价记录按尝试保存 platform_account。平台已确认待出票列表按账号独占。真实拉单元数据 ticketMeta / pullAccount 的唯一账号即中标者，即使配置双账号也立即认领，不等齐、不另取中标字段。双候选、来源相互矛盾、非配置账号均跳过并告警。缺来源时双账号不猜测，单账号仅允许与配置一致的登录账号兜底。报价成功及 is_deal 仅供排查。
 - **权限已确认**：现有两个账号的报价与出票权限均完整（生产实际运行账号），中标账号全流程出票不存在权限缺口；
 - **未来新增/更换账号时**需按下列清单确认（缺任一项就在配置中关闭该账号报价，否则会“中标但无法履约”）：
   1. 提交报价；
@@ -807,7 +796,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 
 ### 9.13 拉单 owner 本机分发方案（结论）
 
-- **形态**：专用 headless 拉单进程作为 owner；配置可指定备用 owner（某个 app_type 实例），避免单个 app_type 实例崩溃导致全机拉单停止；
+- 形态：现有实例按平台承载 owner，也支持专用实例。备用接管限同机。
 - **通道**：本机回环 HTTP（`127.0.0.1`，端口与 token 写入本地 `owner.json`），订阅端按 app_type 订阅（长轮询或 WebSocket）；不跨机器、不经服务端；
 - **可靠性**：owner 将订单写入**本地持久化队列**（append-only JSONL 或 SQLite）；分发 = 订阅端拉取 + ACK；未 ACK 订单保留，owner 重启或备用 owner 接管后重放；
 - **去重与水位线**：`platform_order_no + pull_account` 去重键与拉单水位线均持久化在 owner 本地库；水位线异常丢失时以平台订单状态 + 去重表兜底；
@@ -815,7 +804,7 @@ Windows 设备 A（active app_types = 子集 A）       Windows 设备 B（activ
 - **性能**：批量拉取 + 批量 ACK + 异步落盘，本地回环开销可忽略；禁止每单一次同步 IPC；
 - **不属于本机 `activeAppTypes` 的订单**：丢弃并记录/上报（见 4.4）。
 - **多账号拉取**：owner 需同时持有两个平台账号的 token 上下文；报价拉单按配置用 1 个账号，待出票拉单两个账号都拉；
-- **去重与归属**：owner 本地库按 `platform_order_no + pull_account` 去重，并按报价记录的中标 `platform_account` 判定出票归属；非中标账号的同一订单跳过并记录；
+- owner 按订单号与拉单账号去重，订阅端在首次平台写入前依 §9.10 核验归属，未核实不得确认、锁座或支付。
 - **跨机器**：两机 `activeAppTypes` 互斥，owner 拉回非本机负责系列的订单直接丢弃并记录，不进入出票逻辑；正常态无跨机重复出票，仅人工接管窗口有双活风险（4.10）。
 
 ---

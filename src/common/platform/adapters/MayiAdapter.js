@@ -47,6 +47,7 @@ export default class MayiAdapter extends BasePlatformAdapter {
         error,
         tip: "请检查队列管理页是否已设置蚂蚁的「平台Token」「平台子Token」「平台userUUID」并保存后重新一键启动"
       });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }
@@ -62,6 +63,7 @@ export default class MayiAdapter extends BasePlatformAdapter {
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

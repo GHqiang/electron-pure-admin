@@ -342,7 +342,7 @@ export default class BaseOfferQueue {
               this._fetchStartedAt = 0;
             }
             // T0-5：本轮从本机分发取到的订单批量 ACK（未 ACK 由 hub 租约到期重放）
-            flushPullDispatchAck(this.platName);
+            flushPullDispatchAck(this.platName, "fetchOrderList");
           });
       } else if (this._fetchStartedAt > 0) {
         // isFetching 仍为 true：检测是否超时需要强制复位

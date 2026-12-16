@@ -35,6 +35,7 @@ export default class YangcongAdapter extends BasePlatformAdapter {
       return res?.data?.records || [];
     } catch (error) {
       this.logger.errorSave("获取待报价订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }
@@ -50,6 +51,7 @@ export default class YangcongAdapter extends BasePlatformAdapter {
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

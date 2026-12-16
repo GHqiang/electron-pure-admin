@@ -15,7 +15,7 @@ import refreshLocalOfferRuleList, {
 } from "@/common/ruleStoreRefresh";
 import { platTokens } from "@/store/platTokens";
 import { isUnknownPlatformAccountColumnError } from "@/common/dbColumnFallback.js";
-import { ensurePlatformAccounts } from "./platformAccounts/accountService.js";
+import { loadTicketAccounts } from "./platformAccounts/accountService.js";
 import { getCurrentPlatformAccountId } from "./platformAccounts/credentialStore.js";
 import {
   markOwnershipTicketed,
@@ -209,7 +209,7 @@ export default class BaseTicketQueue {
     // T0-6：待出票跨账号归属判定（所有派发/直接换座事件最终都经过这里）
     if (!this.isTestOrder) {
       try {
-        const owner = await resolveTicketOwner(order);
+        const owner = await resolveTicketOwner(order, { reissue: !!isAgain });
         if (owner.ambiguous || !owner.ownerAccount) {
           this.reportOwnershipAmbiguous(order, owner);
           return;
@@ -225,6 +225,7 @@ export default class BaseTicketQueue {
             platform_account: owner.ownerAccount,
             reason: owner.reason
           });
+          return;
         }
       } catch (error) {
         // fail-closed：归属判定异常不进入出票，避免重复锁座/支付
@@ -557,6 +558,7 @@ export default class BaseTicketQueue {
       detail
     );
     log.logUpload().catch(() => {});
+    if (result.reason === "already_ticketed") return;
     if (!window.__ticketOwnershipAlertAt) {
       window.__ticketOwnershipAlertAt = new Map();
     }
@@ -677,15 +679,14 @@ export default class BaseTicketQueue {
           logger.init(order);
           if (!this.isTestOrder && order.plat_name) {
             try {
-              await ensurePlatformAccounts(
-                order.plat_name,
-                order.platform_account ? [order.platform_account] : undefined
-              );
+              const ready = await loadTicketAccounts(order.plat_name, [order.platform_account]);
+              if (!ready.length) {
+                this.reportOwnershipAmbiguous(order, { reason: "ticket_credentials_missing" });
+                continue;
+              }
             } catch (error) {
-              console.warn(
-                `[平台账号] ${order.plat_name} 出票前加载 ${order.platform_account || ""} 凭据失败`,
-                error
-              );
+              this.reportOwnershipAmbiguous(order, { reason: "ticket_credentials_error" });
+              continue;
             }
           }
           const orderHandleStartAt = Date.now();
@@ -723,6 +724,16 @@ export default class BaseTicketQueue {
                   waited_ms: gateLease.waitedMs,
                   gate_mode: gateLease.mode
                 });
+              }
+            }
+            if (!this.isTestOrder) {
+              const queuedAccount = order.platform_account;
+              const owner = await resolveTicketOwner({ ...order }, { reissue: !!order.isAgain });
+              if (!owner.ownerAccount || queuedAccount !== owner.ownerAccount) {
+                this.reportOwnershipAmbiguous(order, owner.ownerAccount
+                  ? { reason: "owner_changed_in_queue" }
+                  : owner);
+                continue;
               }
             }
             res = await this.orderHandle(order, logger);

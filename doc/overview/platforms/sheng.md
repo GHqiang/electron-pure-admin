@@ -1,5 +1,7 @@
 # 平台现状：省APP
 
+> [双账号待出票](../../changes/2026-12-17-R06-按拉单账号归属.md) 待出票请求按账号覆盖 supplierCode，并使用相应账号凭据。
+
 > 最后校订日期：2026-11-30
 > 注：源码文件名核实为 `Sheng`（非 `ShengAPP`/`ShengApp`），即 `ShengAdapter.js` / `ShengOfferQueue.js` / `ShengOrderFetcher.js` / `sheng-api.js`；`platform-config.js` 中 key 为 `sheng`，`displayName` 为"省APP"。
 

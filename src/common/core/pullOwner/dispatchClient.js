@@ -13,7 +13,7 @@ import { getInstanceAppType, getInstanceId, sendWxPusherMessage } from "@/utils/
 const FAIL_ALARM_THRESHOLD = 3;
 const FAIL_ALARM_INTERVAL_MS = 10 * 60 * 1000;
 
-const pendingAck = new Map(); // plat -> Set<id>
+const pendingAck = new Map(); // plat|method -> Set<id>
 const failStats = new Map(); // plat -> { consecutive, lastAlarmAt }
 
 const ipcInvoke = (channel, params) => {
@@ -92,9 +92,10 @@ export const takeOrders = async ({ plat, method, limit = 500 }) => {
   clearFailure(plat);
   const orders = res.orders || [];
   if (orders.length) {
-    const set = pendingAck.get(plat) || new Set();
+    const key = `${plat}|${method}`;
+    const set = pendingAck.get(key) || new Set();
     orders.forEach(item => set.add(item.id));
-    pendingAck.set(plat, set);
+    pendingAck.set(key, set);
   }
   return { ok: true, orders };
 };
@@ -103,11 +104,12 @@ export const takeOrders = async ({ plat, method, limit = 500 }) => {
  * 批量 ACK 本轮已取订单（每轮拉单结束后调用；失败仅记日志，租约到期会重放）
  * @param {string} plat 平台名
  */
-export const flushPullDispatchAck = async plat => {
-  const set = pendingAck.get(plat);
+export const flushPullDispatchAck = async (plat, method) => {
+  const key = `${plat}|${method}`;
+  const set = pendingAck.get(key);
   if (!set || !set.size) return;
   const ids = [...set];
-  pendingAck.delete(plat);
+  pendingAck.delete(key);
   try {
     await ipcInvoke("pull-owner:ack", {
       plat,

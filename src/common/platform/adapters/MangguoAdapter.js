@@ -82,6 +82,7 @@ export default class MangguoAdapter extends BasePlatformAdapter {
           pulled: allOrders.length,
           count
         });
+        if (this.__pullOwnerWrapped && !allOrders.length) throw error;
         break;
       }
     }
@@ -104,6 +105,7 @@ export default class MangguoAdapter extends BasePlatformAdapter {
       return res?.data?.list || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
+      if (this.__pullOwnerWrapped) throw error;
       return [];
     }
   }

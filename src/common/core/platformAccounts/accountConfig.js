@@ -35,6 +35,27 @@ const readConfiguredAccounts = (plat, field) => {
 export const getQuotePullAccounts = plat =>
   readConfiguredAccounts(plat, "quotePullAccounts");
 
+// 归属判定必须区分未配置、配置损坏和显式单账号，不能用拉单兜底推断中标。
+export const getTicketAccountPolicy = plat => {
+  try {
+    const raw = runConfig().resolveRaw(`platform.${plat}.ticketPullAccounts`, {
+      deviceId: getDeviceId()
+    });
+    if (raw === undefined || raw === null) {
+      return { legacy: true, accounts: normalizeAccountIds([getCurrentPlatformAccountId()]) };
+    }
+    const list = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (Array.isArray(list) && list.length > 0 && list.length <= 2 &&
+        list.every(id => ["number", "string"].includes(typeof id) && /^[1-9]\d*$/.test(String(id)))) {
+      const accounts = normalizeAccountIds(list);
+      if (accounts.length === list.length) return { legacy: false, accounts };
+    }
+  } catch (error) {
+    console.warn("[平台账号] 待出票配置读取失败，暂停认领", error);
+  }
+  return { legacy: false, accounts: [] };
+};
+
 export const getTicketPullAccounts = plat =>
   readConfiguredAccounts(plat, "ticketPullAccounts");
 

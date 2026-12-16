@@ -44,7 +44,7 @@ const buildBundle = (plat, account) => {
  * @param {string[]} [accountIds] 未传则加载该平台三类配置涉及的全部账号
  * @returns {Promise<Array>} 已成功载入/缓存命中的 bundle 数组
  */
-export const ensurePlatformAccounts = async (plat, accountIds) => {
+export const ensurePlatformAccounts = async (plat, accountIds, requireBundle = false) => {
   if (!plat) return [];
   let desired = normalizeIds(accountIds);
   if (!desired.length) {
@@ -58,7 +58,7 @@ export const ensurePlatformAccounts = async (plat, accountIds) => {
   // 一旦涉及多账号/其它账号，则把当前账号也一并拉取完整凭据包。
   const currentId = getCurrentPlatformAccountId();
   const singleLegacyOnly =
-    desired.length === 1 && desired[0] === currentId;
+    !requireBundle && desired.length === 1 && desired[0] === currentId;
   const missing = singleLegacyOnly
     ? []
     : desired.filter(id => !store.platformAccounts?.[plat]?.[id]);
@@ -102,4 +102,17 @@ export const ensurePlatformAccounts = async (plat, accountIds) => {
   return desired
     .map(id => store.platformAccounts?.[plat]?.[id])
     .filter(Boolean);
+};
+
+// owner 和订阅端都要核对显式账号。未配置时才允许只使用原登录会话。
+export const loadTicketAccounts = async (plat, ids) => {
+  const { getTicketAccountPolicy } = await import("./accountConfig.js");
+  const policy = getTicketAccountPolicy(plat);
+  if (policy.legacy) return ids.filter(id => policy.accounts.includes(String(id)));
+  const allowed = ids.filter(id => policy.accounts.includes(String(id)));
+  if (!allowed.length) return [];
+  const bundles = await ensurePlatformAccounts(plat, allowed, true);
+  const current = getTicketAccountPolicy(plat);
+  if (current.legacy || current.accounts.join() !== policy.accounts.join()) return [];
+  return allowed.filter(id => bundles.some(b => String(b.platformAccount) === String(id)));
 };

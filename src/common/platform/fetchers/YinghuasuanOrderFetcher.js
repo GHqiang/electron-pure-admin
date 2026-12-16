@@ -14,7 +14,6 @@ import svApi from "@/api/sv-api.js";
 import { platTokens } from "@/store/platTokens.js";
 import { GET_APP_INFO } from "@/common/constant.js";
 import { createAccountView } from "@/common/core/platformAccounts/requestContext";
-import { getTicketPullMeta } from "@/common/core/platformAccounts/ticketMeta";
 
 const tokens = platTokens();
 
@@ -246,19 +245,16 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
       // 确认接单
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
-        const meta = getTicketPullMeta(this.platName, item);
-        const candidateAccounts = meta?.pullAccounts || [];
-        const matchedOffer =
-          candidateAccounts.length > 1
-            ? offerList.find(
-                itemA =>
-                  itemA.order_id === item.in_id &&
-                  candidateAccounts.includes(String(itemA.platform_account || ""))
-              )
-            : null;
-        const platformAccount = matchedOffer
-          ? String(matchedOffer.platform_account)
-          : candidateAccounts[0] || "";
+        const pending = {
+          ...item,
+          plat_name: this.platName,
+          platform_order_no: item.in_id
+        };
+        const { ownerAccount: platformAccount, reason } = await this.resolveConfirmationOwner(pending);
+        if (!platformAccount) {
+          await this.reportUnverifiedConfirmation(pending, reason);
+          continue;
+        }
         const res = await this.confirmOrderWithRetry(
           item.in_id,
           platformAccount
