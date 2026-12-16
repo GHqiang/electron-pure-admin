@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 金逸报价管理模块
  *
@@ -22,7 +23,6 @@ import {
   roundToHalf,
   formatErrInfo,
   isDateInCurrentMonth,
-  getCinemaLoginInfoList,
   calculateMarkup
 } from "@/utils/utils";
 import svApi from "@/api/sv-api";
@@ -436,7 +436,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
       // this.logger.infoSave("从座位信息获取会员价");
       let useCardMobileList = cardList?.map(item => item.mobile) || [];
       // 获取该影院的可用手机号列表
-      const useLoginList = getCinemaLoginInfoList(
+      const useLoginList = orderLogins(order || this.order,
         !order?.need_unsplit_login
       ).filter(
         item =>
@@ -753,7 +753,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
             break;
           }
           // session_id对应的手机号
-          const targetMobile = getCinemaLoginInfoList(
+          const targetMobile = orderLogins(order || this.order,
             !order?.need_unsplit_login
           )?.find(
             item =>
@@ -833,7 +833,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
     if (!topPriceArea || !session_id || !cardList?.length) {
       return this.getMaxPriceBySeatInfo(params);
     }
-    const targetMobile = getCinemaLoginInfoList(
+    const targetMobile = orderLogins(order || this.order,
       !order?.need_unsplit_login
     )?.find(
       item => item.app_name === order.app_name && item.session_id === session_id
@@ -1106,7 +1106,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
       ticketNum
     );
     if (validFixedRules.length) {
-      const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+      const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
         .filter(
           item =>
             item.app_name === order.app_name && item.mobile && item.session_id
@@ -1116,7 +1116,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
         fixedAmountRuleList: validFixedRules,
         appQuanTypeList,
         useMobileList,
-        order: { app_name: order.app_name, ticket_num: ticketNum },
+        order: { ...order, ticket_num: ticketNum },
         logger: this.logger
       });
     }

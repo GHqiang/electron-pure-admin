@@ -1,8 +1,8 @@
+import { orderLogins } from "@/common/core/loginMapping";
 // 公共券库存更新逻辑
 import {
   getCurrentTime,
   couponInfoSpecial,
-  getCinemaLoginInfoList,
   formatErrInfo
 } from "@/utils/utils";
 import svApi from "@/api/sv-api";
@@ -92,7 +92,7 @@ export async function syncUpdateQuanStock({
   // （控制台照常打印，便于实时观察；上传独立于报价/出票流程）
   const logger = new Logger({ logType: 1 });
   logger.init(order);
-  let targetLoginList = getCinemaLoginInfoList().filter(
+  let targetLoginList = orderLogins(order, !order?.need_unsplit_login).filter(
     item => item.app_name === app_name && item.mobile && item.session_id
   );
   console.log("targetLoginList", targetLoginList);
@@ -657,7 +657,7 @@ export async function getQuanTypeListByApp({
   logger
 }) {
   const { app_name } = order;
-  let useMobileList = getCinemaLoginInfoList()
+  let useMobileList = orderLogins(order, !order?.need_unsplit_login)
     .filter(
       item => item.app_name === app_name && item.mobile && item.session_id
     )
@@ -735,7 +735,7 @@ export async function filterFixedRulesByDailyTicketCount({
   });
   if (!fixedAmountRuleList?.length) return fixedAmountRuleList;
   const { app_name, ticket_num } = order;
-  const loginList = getCinemaLoginInfoList().filter(
+  const loginList = orderLogins(order, !order?.need_unsplit_login).filter(
     item => item.app_name === app_name && item.mobile && item.session_id
   );
   console.log("filterFixedRulesByDailyTicketCount loginList", loginList);

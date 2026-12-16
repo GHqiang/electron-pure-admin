@@ -185,7 +185,7 @@ export default class SeatManage {
       seatList: seatListRes?.seatData || [],
       lockseat: this.order.lockseat,
       lockSeatParams: params
-    });
+    }, this.order);
 
     if (res) {
       return this.lockSeatHandle({ ...params, assistFlag: 1 });

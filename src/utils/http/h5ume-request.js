@@ -447,7 +447,7 @@ const checkUrlNeedProxy = url => {
   const keywords = getProxyKeywords();
   return keywords.some(item => url?.toLowerCase().includes(item));
 };
-const createAxios = ({ app_name, timeout = 20 }) => {
+const createAxios = ({ app_name, login, timeout = 20 }) => {
   let logger = new Logger({ logType: 6 });
   // 创建axios实例
   const instance = axios.create({
@@ -499,7 +499,10 @@ const createAxios = ({ app_name, timeout = 20 }) => {
         //   url: config.url
         // });
 
-        const sidRes = await APP_API_OBJ[app_name].getsidbytid({
+        if (login && currentTid && !login.isAllowedTid?.(currentTid)) {
+          throw new Error("loginPlatformMap 拦截未授权刷新令牌");
+        }
+        const sidRes = await (login ? login.api() : APP_API_OBJ[app_name]).getsidbytid({
           empCode: "",
           leaseCode: "",
           tid: currentTid // 使用当前请求的 tid
@@ -513,9 +516,13 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           const newTid = sidRes.bizValue.tid;
           const mobile = sidRes.bizValue.account.mobile;
 
-          // 确保只更新对应手机号的会话
-          newSidObj[mobile] = newSid;
-          newTidObj[mobile] = newTid;
+          if (!login || login.allowRefreshed?.({ mobile, session_id: newSid, tid: newTid })) {
+            // 确保只更新对应手机号的会话
+            newSidObj[mobile] = newSid;
+            newTidObj[mobile] = newTid;
+          } else {
+            throw new Error("loginPlatformMap 刷新返回账号不在允许集合");
+          }
 
           // logger.infoSave("更新会话缓存", {
           //   mobile,
@@ -541,6 +548,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
             transferTip: `${app_label}登录失效，请检查登录信息维护`
           });
         }
+        if (error?.message?.startsWith("loginPlatformMap")) throw error;
         // throw error;
       } finally {
         // 无论成功失败都清理队列
@@ -557,6 +565,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     async config => {
+      login?.check(config);
       if (config.url.indexOf("/h5ume/") !== -1) {
         // 如果未获取到cookie里面的token且接口非获取影院列表接口时需要调一下获取下
         if (!newToken) {
@@ -567,7 +576,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
             if (!tokenRefreshingPromise) {
               tokenRefreshingPromise = (async () => {
                 try {
-                  await APP_API_OBJ[app_name].getCinemaList({
+                  await (login ? login.api() : APP_API_OBJ[app_name]).getCinemaList({
                     empCode: "",
                     leaseCode: "",
                     isNoCache: true
@@ -590,13 +599,13 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           }
         }
         config.headers["Content-Type"] = "application/x-www-form-urlencoded";
-        let targetLoginList = getCinemaLoginInfoList().filter(
+        let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
           item => item.app_name === app_name && item.mobile && item.session_id
         );
         // 登录标识：larkSid
         // e6b99a4fe34244d680a8e57ae79eff3b
-        config.sid = targetLoginList?.[0]?.session_id || "";
-        config.tid = targetLoginList?.[0]?.tid || "";
+        config.sid = config.__selectedSid || targetLoginList?.[0]?.session_id || "";
+        config.tid = config.__selectedTid || targetLoginList?.[0]?.tid || "";
         // 先自己匹配登录信息，然后从参数里获取更新
         if (config.data?.umeToken) {
           config.sid = config.data.umeToken;
@@ -608,7 +617,9 @@ const createAxios = ({ app_name, timeout = 20 }) => {
         if (!config.mobile) {
           // 每个登录信息的tid不会变的
           mobile = targetLoginList.find(
-            itemA => itemA.tid === config.tid
+            itemA =>
+              (config.tid && itemA.tid === config.tid) ||
+              (config.sid && itemA.session_id === config.sid)
           )?.mobile;
           config.mobile = mobile;
         } else {
@@ -625,6 +636,8 @@ const createAxios = ({ app_name, timeout = 20 }) => {
         if (mobile && newTidObj[mobile]) {
           config.tid = newTidObj[mobile];
         }
+        if (config.sid) config.__selectedSid = config.sid;
+        if (config.tid) config.__selectedTid = config.tid;
         // 保存原始参数和原始URL
         if (!config.originalData) {
           config.originalData = {

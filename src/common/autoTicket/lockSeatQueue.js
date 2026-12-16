@@ -1,3 +1,5 @@
+import { filterLoginRows, isLoginRestricted } from "@/common/core/loginMapping";
+import { withAppGate, parentGate } from "@/common/core/appGateEntry";
 import {
   getCurrentTime,
   logUpload, // 日志上传
@@ -6,7 +8,7 @@ import {
 } from "@/utils/utils";
 import svApi from "@/api/sv-api";
 // 影院特殊匹配列表及api
-import { APP_API_OBJ } from "@/common/index";
+import { APP_API_OBJ, createOrderCinemaApi } from "@/common/index";
 import { GET_UME_LIST, GET_APP_INFO } from "@/common/constant";
 import { platTokens } from "@/store/platTokens";
 const {
@@ -18,7 +20,7 @@ class OrderAutoLockSeatQueue {
   constructor() {}
 
   // 帮助锁座方法
-  async assistLockSeatHandle(order) {
+  async assistLockSeatHandle(order, sourceOrder) {
     let logList = [
       {
         opera_time: getCurrentTime(),
@@ -30,7 +32,7 @@ class OrderAutoLockSeatQueue {
       }
     ];
     try {
-      const res = await this.lockSeatCommonHandle(order, logList);
+      const res = await this.lockSeatCommonHandle(order, logList, sourceOrder);
       logList.push({
         opera_time: getCurrentTime(),
         des: "帮助锁座结果返回",
@@ -55,7 +57,21 @@ class OrderAutoLockSeatQueue {
   }
 
   // 帮助锁座统一处理
-  async lockSeatCommonHandle(order, logList) {
+  async lockSeatCommonHandle(order, logList, sourceOrder) {
+    const targetOrder =
+      order && !order.plat_name && sourceOrder?.plat_name
+        ? { ...order, plat_name: sourceOrder.plat_name }
+        : order;
+    return withAppGate(
+      targetOrder.app_name,
+      "lock",
+      targetOrder,
+      parentGate(sourceOrder),
+      () => this._lockSeatCommonHandle(targetOrder, logList)
+    );
+  }
+
+  async _lockSeatCommonHandle(order, logList) {
     const { app_name, plat_name } = order;
     let app_type_name = GET_APP_INFO(app_name)?.app_type_code;
     const funNameObj = {
@@ -166,11 +182,19 @@ class OrderAutoLockSeatQueue {
           ticketDetail
         }
       });
-      params1.params.ticketDetail = ticketDetail;
-      const session_id = await this.getLocalLoginList(
-        { rule, app_name },
+      params1 = {
+        ...lockSeatParams,
+        params: { ...(lockSeatParams?.params || {}), ticketDetail }
+      };
+      const assistLogin = await this.getLocalLoginContext(
+        {
+          rule: platTokens()?.userInfo?.rule ?? rule,
+          app_name,
+          plat_name: order.plat_name
+        },
         logList
       );
+      const session_id = assistLogin?.session_id;
       if (!session_id) {
         logList.push({
           opera_time: getCurrentTime(),
@@ -179,6 +203,7 @@ class OrderAutoLockSeatQueue {
         });
         return;
       }
+      const cinemaApi = assistLogin.api || APP_API_OBJ[app_name];
       // 差一个获取对应的session_id;
       params1.session_id = session_id;
       try {
@@ -198,7 +223,7 @@ class OrderAutoLockSeatQueue {
         // }
 
         console.log("锁定座位参数", params1);
-        const res = await APP_API_OBJ[app_name].lockSeat(params1);
+        const res = await cinemaApi.lockSeat(params1);
         console.log("锁定座位返回", res);
         logList.push({
           opera_time: getCurrentTime(),
@@ -234,6 +259,7 @@ class OrderAutoLockSeatQueue {
             orderHeaderId: undefined, // 该字段不传就是取消最近一次的未支付订单
             app_name,
             session_id,
+            cinemaApi,
             logList
           });
           if (cancelRes) {
@@ -263,6 +289,7 @@ class OrderAutoLockSeatQueue {
     orderHeaderId, // 该字段不传就是取消最近一次的未支付订单
     app_name,
     session_id,
+    cinemaApi,
     logList
   }) {
     let params = {
@@ -277,7 +304,9 @@ class OrderAutoLockSeatQueue {
     };
     try {
       console.log("取消订单参数", params);
-      const res = await APP_API_OBJ[app_name].cannelOneOrder(params);
+      const res = await (cinemaApi || APP_API_OBJ[app_name]).cannelOneOrder(
+        params
+      );
       console.log("取消订单返回", res);
       logList.push({
         opera_time: getCurrentTime(),
@@ -302,9 +331,11 @@ class OrderAutoLockSeatQueue {
     }
   }
 
-  // 获取目标影院小号的登录信息
-  async getLocalLoginList({ rule, app_name }, logList) {
+  // 获取目标影院小号的登录上下文（限制模式下返回隔离 API，防止回退到共享主号）
+  async getLocalLoginContext({ rule, app_name, plat_name }, logList) {
     try {
+      const loginOrder = { app_name, plat_name };
+      const restricted = isLoginRestricted(loginOrder);
       const loginRes = await svApi.queryLoginList({
         rule,
         app_name,
@@ -320,17 +351,31 @@ class OrderAutoLockSeatQueue {
         }
       });
       let loginRecords = loginRes.data.loginList || [];
-      return loginRecords[0]?.session_id;
+      const matchedRows = filterLoginRows(loginOrder, loginRecords);
+      const session_id = matchedRows[0]?.session_id;
+      const api = restricted
+        ? createOrderCinemaApi(loginOrder, matchedRows, { staticRows: true })
+        : APP_API_OBJ[app_name];
+      return { session_id, rows: matchedRows, api };
     } catch (error) {
       logList.push({
         opera_time: getCurrentTime(),
         des: "获取目标影院小号的登录信息返回异常",
         level: "error",
         info: {
-          error
+          error: error?.message || error
         }
       });
     }
+  }
+
+  // 获取目标影院小号的登录信息
+  async getLocalLoginList({ rule, app_name, plat_name }, logList) {
+    const ctx = await this.getLocalLoginContext(
+      { rule, app_name, plat_name },
+      logList
+    );
+    return ctx?.session_id;
   }
 
   // 锁定座位sfc
@@ -439,7 +484,8 @@ class OrderAutoLockSeatQueue {
     scheduleId,
     scheduleKey,
     session_id,
-    app_name
+    app_name,
+    cinemaApi
   }) {
     try {
       let params = {
@@ -454,7 +500,9 @@ class OrderAutoLockSeatQueue {
         ...(session_id && { session_id })
       };
       console.log("获取座位布局参数", params);
-      const res = await APP_API_OBJ[app_name].getMoviePlaySeat(params);
+      const res = await (cinemaApi || APP_API_OBJ[app_name]).getMoviePlaySeat(
+        params
+      );
       console.log("获取座位布局返回", res);
       let seatData = res.data?.seatList || [];
       return {

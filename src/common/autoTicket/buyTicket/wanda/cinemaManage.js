@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 万达影院管理模块
  *
@@ -20,7 +21,6 @@ import {
   getCurrentDay,
   isDateInCurrentMonth,
   getPreviousDay,
-  getCinemaLoginInfoList
 } from "@/utils/utils";
 import { APP_API_OBJ } from "@/common/index";
 import svApi from "@/api/sv-api";
@@ -333,7 +333,7 @@ export default class WandaCinemaManage {
     }));
 
     // 可用手机号过滤
-    const useMobileList = getCinemaLoginInfoList(!this.order.need_unsplit_login)
+    const useMobileList = orderLogins(this.order, !this.order.need_unsplit_login)
       .filter(
         item => item.app_name === this.appFlag && item.mobile && item.session_id
       )

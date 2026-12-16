@@ -4,10 +4,11 @@
 
 import createAxios from "@/utils/http/sfc-request";
 import { sfcV3AppList } from "@/common/constant";
-const createApi = ({ group, app_name }) => {
+const createApi = ({ group, app_name, login }) => {
   // 启用新版本服务影院列表
   let isV3App = sfcV3AppList.includes(app_name);
   let axios = createAxios({
+    login,
     group: group,
     app_name: app_name
   });

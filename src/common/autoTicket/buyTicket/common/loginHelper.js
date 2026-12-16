@@ -8,7 +8,7 @@
  * - 本工具按 appFlag 过滤登录信息，并提供统一的排序逻辑供各系列类使用
  */
 
-import { getCinemaLoginInfoList } from "@/utils/utils";
+import { orderLogins } from "@/common/core/loginMapping";
 import { platTokens } from "@/store/platTokens";
 
 const tokens = platTokens();
@@ -18,8 +18,8 @@ const tokens = platTokens();
  * @param {string} appFlag - 影院标识
  * @returns {Array} 过滤后的登录信息列表
  */
-export function getBaseLoginList(appFlag) {
-  return getCinemaLoginInfoList().filter(
+export function getBaseLoginList(appFlag, order) {
+  return orderLogins(order, !order?.need_unsplit_login).filter(
     item =>
       item.app_name === appFlag &&
       item.mobile &&
@@ -100,11 +100,12 @@ export function sortLoginByQuanPhones(list, quanMobileList) {
  */
 export function getSortedLoginList({
   appFlag,
+  order,
   cardLinkMobile,
   quanMobileList,
   currentUserPhone
 }) {
-  let list = getBaseLoginList(appFlag);
+  let list = getBaseLoginList(appFlag, order);
   const userPhone = currentUserPhone || tokens.userInfo?.phone;
 
   // 第一层：按 first 和当前用户手机号排序

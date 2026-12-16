@@ -15,7 +15,7 @@ import { GET_APP_LIST } from "@/common/constant";
 import { enqueueNetworkError } from "@/common/networkErrorBatcher";
 import { getServerBaseUrl } from "@/common/serverHost";
 
-const createAxios = ({ app_name, timeout = 20 }) => {
+const createAxios = ({ app_name, login, timeout = 20 }) => {
   // 创建axios实例
   const instance = axios.create({
     //   baseURL: process.env.VITE_API_BASE_URL,
@@ -30,9 +30,10 @@ const createAxios = ({ app_name, timeout = 20 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     async config => {
+      login?.check(config);
       if (config.url.indexOf("/lma/") !== -1) {
         // 猎人平台接口添加token
-        let targetLoginList = getCinemaLoginInfoList().filter(
+        let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
           item => item.app_name === app_name && item.mobile && item.session_id
         );
         let token = targetLoginList?.[0]?.session_id || "";
@@ -48,17 +49,23 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           config.originalUrl = config.url;
         }
 
-        let params =
-          config.method === "get" ? config.originalParams : config.originalData;
+        let params = {
+          ...(config.method === "get"
+            ? config.originalParams
+            : config.originalData)
+        };
         if (params.lmaToken) {
           token = params?.lmaToken;
           delete params.lmaToken;
+        } else if (config.__session_id) {
+          token = config.__session_id;
         }
         if (token) {
           config.headers["lmatoken"] = "ig_session=" + token;
           // config.headers["cookie"] = "ig_session=" + token;
           // config.headers["Cookie"] = `ig_session=${token}`;
           config.session_id = token;
+          config.__session_id = token;
         }
         if (config.method === "get") {
           config.params = params;
@@ -138,7 +145,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
         if (data.code == "2" && data.msg?.includes("请先登录")) {
           ElMessage.warning(`卢米埃登录失效，请重新设置登录信息`);
           let session_id = response?.config?.session_id;
-          let targetLoginList = getCinemaLoginInfoList().filter(
+          let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
             item => item.app_name === app_name && item.mobile && item.session_id
           );
           let phone = targetLoginList.find(

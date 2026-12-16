@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 晨星卡券管理模块
  *
@@ -19,7 +20,6 @@ import {
   formatErrInfo, // 格式化错误信息
   getOfferRuleById,
   couponInfoSpecial,
-  getCinemaLoginInfoList,
   mulDecimal // 高精度乘法(避免手续费精度丢失)
 } from "@/utils/utils";
 import { APP_API_OBJ } from "@/common/index";
@@ -754,7 +754,7 @@ export default class CardQuanManage {
   // 获取影院券类型列表(报价时通过库存判断是否报价使用)
   async getQuanTypeListByApp() {
     const { app_name } = this.order;
-    const useMobileList = getCinemaLoginInfoList(
+    const useMobileList = orderLogins(this.order,
       !this.order?.need_unsplit_login
     )
       .filter(
@@ -815,7 +815,7 @@ export default class CardQuanManage {
       logType: 1
     });
     logger.init(this.order);
-    const targetLoginList = getCinemaLoginInfoList(
+    const targetLoginList = orderLogins(this.order,
       !this.order?.need_unsplit_login
     ).filter(
       item => item.app_name === app_name && item.mobile && item.session_id
@@ -1114,7 +1114,7 @@ export default class CardQuanManage {
       let targetQuanList = quanTypeList.filter(item =>
         quanValueList.includes(item.quan_value)
       );
-      const useMobileList = getCinemaLoginInfoList(
+      const useMobileList = orderLogins(this.order,
         !this.order?.need_unsplit_login
       )
         .filter(

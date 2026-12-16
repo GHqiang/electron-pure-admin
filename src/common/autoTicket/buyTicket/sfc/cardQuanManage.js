@@ -193,6 +193,7 @@ export default class SfcCardQuanManage {
    */
   async getUsableCardList(cinema_id, ticket_num) {
     return getUsableCardListCommon({
+      order: this.order,
       appFlag: this.appFlag,
       cinema_id,
       ticket_num,
@@ -217,6 +218,7 @@ export default class SfcCardQuanManage {
     // quan_flag 在“按券类型排序手机号”这条路径上不参与排序规则，这里保留参数仅为兼容签名
     void quan_flag;
     return getSortPhoneByQuanTypeListCommon({
+      order: this.order,
       app_name,
       quan_value,
       ticket_num,

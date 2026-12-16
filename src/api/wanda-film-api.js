@@ -16,8 +16,9 @@
 
 import createAxios from "@/utils/http/wanda-film-request";
 
-const createApi = ({ app_name }) => {
+const createApi = ({ app_name, login }) => {
   let axios = createAxios({
+    login,
     app_name: app_name
   });
 

@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * LMA卡券管理模块
  *
@@ -18,7 +19,6 @@ import {
   getCurrentDay,
   isDateInCurrentMonth,
   couponInfoSpecial,
-  getCinemaLoginInfoList,
   mockDelay,
   mulDecimal // 高精度乘法(避免手续费精度丢失)
 } from "@/utils/utils";
@@ -403,7 +403,7 @@ export default class LmaCardQuanManage {
       }));
       this.logger.infoSave("获取会员卡维护列表返回", { list });
 
-      const useMobileList = getCinemaLoginInfoList(
+      const useMobileList = orderLogins(this.order,
         !this.order?.need_unsplit_login
       )
         .filter(

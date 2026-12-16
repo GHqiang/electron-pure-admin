@@ -1,9 +1,11 @@
+import { bindOrderCinemaApi } from "@/common/index";
+import { checkLoginAccess, orderLogins } from "./loginMapping";
+import { withAppGate } from "@/common/core/appGateEntry";
 // 出票基类
 // 提取所有影院系列出票的公共逻辑
 
 import {
   formatErrInfo,
-  getCinemaLoginInfoList,
   sendWxPusherMessage
 } from "@/utils/utils.js";
 import svApi from "@/api/sv-api";
@@ -43,7 +45,7 @@ export default class BaseBuyTicket {
    * @param {boolean} isTestOrder - 是否为测试订单模式
    */
   constructor(order, logger, isTestOrder) {
-    this.appFlag = order.app_name; // 院线标识
+    this.appFlag = order.app_name || order.appName; // 院线标识
     this.order = order; // 订单信息
     this.isTestOrder = isTestOrder; // 是否是测试订单
     this.logger = logger; // 日志模块
@@ -81,12 +83,24 @@ export default class BaseBuyTicket {
    * 单个订单出票（模板方法，唯一暴露给外部的方法）
    * @returns {Promise<Object|undefined>} 出票结果或undefined
    */
-  async singleTicket() {
+  async singleTicket(gateLease) {
+    return withAppGate(this.appFlag, "ticket", this.order, gateLease,
+      () => this._singleTicket());
+  }
+
+  async _singleTicket() {
     try {
       this.logger.infoSave("单个待出票订单信息", this.order);
 
       // 1、获取影院登录信息并设置当前token
+      const allowedLogins = checkLoginAccess(this.order);
+      bindOrderCinemaApi(this, this.order, allowedLogins);
       await this.getCinemaLoginInfo();
+      if (allowedLogins && !this.currentParamsList?.length) {
+        throw new Error(
+          `loginPlatformMap 匹配登录缺少有效出票凭据：${this.appFlag}/${this.order?.plat_name || "未知平台"}`
+        );
+      }
 
       // 2、获取该订单报价规则
       await this.getOrderOfferRule();
@@ -172,7 +186,10 @@ export default class BaseBuyTicket {
         return result;
       }
     } catch (error) {
-      this.logger.errorSave("单个订单出票执行出错", formatErrInfo(error));
+      const msg = error?.message?.startsWith("loginPlatformMap")
+        ? error.message
+        : "单个订单出票执行出错";
+      this.logger.errorSave(msg, formatErrInfo(error));
     }
   }
 
@@ -198,7 +215,7 @@ export default class BaseBuyTicket {
    * @returns {Array}
    */
   getLoginInfoList() {
-    return getCinemaLoginInfoList(this.shouldSplitLoginByUser());
+    return orderLogins(this.order, this.shouldSplitLoginByUser());
   }
 
   /**
@@ -428,6 +445,30 @@ export default class BaseBuyTicket {
         await this.orderManage.transferOrder(unlockOrCancelParams);
       return { offerRule: this.offerRule, transferParams };
     } else {
+      const nextLogin = currentParamsList[currentParamsInx + 1];
+      let switchBlocked = false;
+      try {
+        const allowed = checkLoginAccess(this.order);
+        if (
+          allowed &&
+          (!nextLogin ||
+            nextLogin.id == null ||
+            !allowed.some(row => String(row.id) === String(nextLogin.id)))
+        ) {
+          switchBlocked = true;
+        }
+      } catch (error) {
+        switchBlocked = true;
+      }
+      if (switchBlocked) {
+        this.logger.errorSave("降级-换号被 loginPlatformMap 拦截，改走转单", {
+          currentParamsInx,
+          nextMobile: nextLogin?.mobile
+        });
+        const transferParams =
+          await this.orderManage.transferOrder(unlockOrCancelParams);
+        return { offerRule: this.offerRule, transferParams };
+      }
       this.logger.errorSave("降级-换号-进入", {
         原因: "非最后一次账号",
         currentParamsInx

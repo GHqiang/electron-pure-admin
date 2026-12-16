@@ -141,7 +141,7 @@
 | `memberPriceCacheContextTtlMsByAppType` | `{"*":90000}` | L0 上下文 TTL 90 秒 |
 | `memberPriceCacheContextVersion` | `1` | 上下文版本 |
 | `offerAppGateMode` | `off` | 应用级通道已实现但未启用 |
-| `offerAppGateTicketEnabled` | `1` | 出票参与通道（需 mode 开启才生效） |
+| `offerAppGateTicketEnabled` | `1` | 出票默认参与通道，false 时自动和手工出票均绕过（需 mode 开启才生效） |
 | `offerTimeoutGuardMode` | `off` | 超时治理未启用 |
 
 ### 2.2 已实现的代码能力
@@ -377,11 +377,11 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 - `offerAppGate.js` 当前已经按 `appName` 建 key（方向正确，不需要改成 app_type）；
 - `offerAppGateMode=off`，尚未启用；
 - 当前 `offerAppGateConcurrencyByAppType` 配置存在；本方案**不启用 app_type 系列级并发覆盖**，不要通过它表达系列级并发；保持每个 app_name 并发=1；
-- 需审计并确保所有入口都经过同一 app_name gate：
+- 各入口统一判断参与条件。offerAppGateTicketEnabled=false 时，出票、手工重出、换座及其嵌套锁座合法绕过。其余入口经过同一 app_name gate：
   - 自动报价队列；
   - 出票队列；
   - 手工报价/锁座/提交/出票；
-  - 锁座队列/异步任务等（已确证：当前全仓库仅报价队列与出票队列两处申请 gate，锁座队列走独立 `lockSeatCommonHandle`，**不经过 gate**）；
+  - 锁座队列/异步任务等（独立锁座参与，嵌套时沿用父任务决策）；
 - 需避免同一任务重复获取同一 gate 造成自锁：明确调用层级、可重入 lease 或只从统一入口获取；
 - 等待 gate 的时间不应计入 `offerHandleTimeout`；需要记录 `gate_wait_ms`；
 - 出票等待优先于普通报价等待者（出票优先级最高）；并发=1 下出票会阻塞该 app_name 的全部报价，必须监控出票占用 gate 的时长与占比；

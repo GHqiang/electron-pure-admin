@@ -4,8 +4,9 @@
 
 import createAxios from "@/utils/http/jinyi-request";
 
-const createApi = ({ app_name }) => {
+const createApi = ({ app_name, login }) => {
   let axios = createAxios({
+    login,
     app_name: app_name
   });
 

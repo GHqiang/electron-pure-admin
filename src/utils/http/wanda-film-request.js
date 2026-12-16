@@ -5,6 +5,7 @@
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import {
+  getCinemaLoginInfoList,
   sendWxPusherMessage,
   getCurrentTime,
   formatErrInfo
@@ -31,7 +32,7 @@ const retryWhitelist = [
   "/wanda-film/order/query" // 订单查询
 ];
 
-const createAxios = ({ app_name, timeout = 25 }) => {
+const createAxios = ({ app_name, login, timeout = 25 }) => {
   // 创建 axios 实例
   const instance = axios.create({
     baseURL: "",
@@ -44,12 +45,13 @@ const createAxios = ({ app_name, timeout = 25 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     config => {
+      login?.check(config);
       if (config.url.indexOf("/wanda-film/") !== -1) {
         // 获取tokens
-        let targetLoginList = getCinemaLoginInfoList().filter(
+        let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
           item => item.app_name === app_name && item.mobile && item.session_id
         );
-        let session_id = targetLoginList?.[0]?.session_id || "";
+        let session_id = config.__session_id || targetLoginList?.[0]?.session_id || "";
         if (config.data?.wanda_token) {
           // console.warn("config.data?.wanda_token", config.data?.wanda_token);
           session_id = config.data.wanda_token;
@@ -63,6 +65,7 @@ const createAxios = ({ app_name, timeout = 25 }) => {
           session_id = config.params.wanda_token;
           delete config.params.wanda_token;
         }
+        if (session_id) config.__session_id = session_id;
         let tid = targetLoginList?.[0]?.tid || "";
         if (session_id) {
           tid =

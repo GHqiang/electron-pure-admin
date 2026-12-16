@@ -343,6 +343,7 @@ const setLocalLoginList = async () => {
   // console.log("loginRes", loginRes);
   let loginRecords = loginRes.data.loginList || [];
   loginRecords = loginRecords.map(item => ({
+    id: item.id,
     app_name: item.app_name,
     mobile: item.mobile,
     session_id: item.session_id,

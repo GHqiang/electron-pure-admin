@@ -13,7 +13,7 @@ import {
 import { handleNetworkRetry } from "./retry-helper";
 // 机器登录用户信息
 
-const createAxios = ({ group, app_name, timeout = 20 }) => {
+const createAxios = ({ group, app_name, login, timeout = 20 }) => {
   // 创建axios实例
   const instance = axios.create({
     //   baseURL: process.env.VITE_API_BASE_URL,
@@ -57,7 +57,7 @@ const createAxios = ({ group, app_name, timeout = 20 }) => {
     // e.city_id = '500'
     // e.cinema_id = '19'
 
-    let targetLoginList = getCinemaLoginInfoList().filter(
+    let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
       item => item.app_name === app_name && item.mobile && item.session_id
     );
     e.session_id = targetLoginList?.[0]?.session_id || "";
@@ -118,6 +118,7 @@ const createAxios = ({ group, app_name, timeout = 20 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     config => {
+      login?.check(config);
       if (config.url.indexOf("/sfc/") !== -1) {
         // 保存原始参数和原始URL
         if (!config.originalParams) {
@@ -195,7 +196,7 @@ const createAxios = ({ group, app_name, timeout = 20 }) => {
             `${GET_APP_LIST()[app_name]}登录失效，请重新设置登录信息`
           );
           let session_id = response?.config?.session_id;
-          let targetLoginList = getCinemaLoginInfoList().filter(
+          let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
             item => item.app_name === app_name && item.mobile && item.session_id
           );
           let phone = targetLoginList.find(

@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * H5UME卡券管理模块
  *
@@ -17,7 +18,6 @@ import {
   formatTimeOfTime,
   getCurrentDay,
   isDateInCurrentMonth,
-  getCinemaLoginInfoList,
   couponInfoSpecial,
   getOfferRuleById,
   mulDecimal // 高精度乘法(避免手续费精度丢失)
@@ -265,7 +265,7 @@ export default class H5UmeCardQuanManage {
       let targetQuanList = quanTypeList.filter(item =>
         quanValueList.includes(item.quan_value)
       );
-      const useMobileList = getCinemaLoginInfoList(
+      const useMobileList = orderLogins(this.order,
         !this.order?.need_unsplit_login
       )
         .filter(
@@ -341,7 +341,7 @@ export default class H5UmeCardQuanManage {
           : item.monthly_usage || 0
       }));
       this.logger.infoSave("获取该影院已维护会员卡列表返回", { list });
-      const useMobileList = getCinemaLoginInfoList(
+      const useMobileList = orderLogins(this.order,
         !this.order?.need_unsplit_login
       )
         .filter(

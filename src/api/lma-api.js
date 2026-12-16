@@ -6,8 +6,9 @@ import createAxios from "@/utils/http/lma-request";
 import citys from "@/data/lma-city";
 import cinemas from "@/data/lma-cinema";
 
-const createApi = ({ app_name }) => {
+const createApi = ({ app_name, login }) => {
   let axios = createAxios({
+    login,
     app_name: app_name
   });
   // 获取城市列表

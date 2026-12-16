@@ -1,3 +1,8 @@
+import {
+  filterLoginRows,
+  orderLogins,
+  checkLoginRequest
+} from "./core/loginMapping";
 import lierenApi from "@/api/lieren-api";
 import shengApi from "@/api/sheng-api";
 import mangguoApi from "@/api/mangguo-api";
@@ -110,3 +115,130 @@ const PLAT_API_OBJ = {
 window.PLAT_API_OBJ = PLAT_API_OBJ;
 // console.log("SFC_API_OBJ"), SFC_API_OBJ;
 export { APP_API_OBJ, PLAT_API_OBJ };
+
+// 显式限制的请求使用独立实例，避免并发订单共享默认登录、预热及刷新状态。
+const loginFactories = {
+  chenxing_applet: createChenxingApi, fenghuang_applet: createFenghuangApi,
+  jinyi_applet: createJinyiApi, lma_applet: createLmaApi,
+  wanda_applet: createWandaApi, sfc_applet: createSfcApi,
+  ume_applet: createUmeApi, ume_h5: createH5UmeApi
+};
+
+const MANAGER_SLOTS = [
+  "cinemaManage",
+  "seatManage",
+  "cardQuanManage",
+  "orderManage"
+];
+
+export function createOrderCinemaApi(order, rows, options = {}) {
+  const app_name = order?.app_name || order?.appName;
+  const info = GET_APP_INFO(app_name);
+  if (!rows) return APP_API_OBJ[app_name];
+  const factory = loginFactories[info?.app_type_code];
+  if (!factory) throw new Error("未找到可隔离登录的影院 API：" + app_name);
+  const { staticRows = false } = options;
+  // 按 login_record.id 记录本次隔离实例内合法刷新出的 sid/tid，热更新移除该账号后自动失效
+  const refreshedById = new Map();
+  const resolveRows = () =>
+    (staticRows
+      ? filterLoginRows(order, rows)
+      : orderLogins(order, !order?.need_unsplit_login)
+    ).filter(row => row && row.app_name === app_name && row.mobile && row.session_id);
+  const collectRefreshed = currentRows => {
+    const refreshedSessions = new Set();
+    const refreshedTids = new Set();
+    for (const row of currentRows) {
+      const key = String(row.id);
+      const entry = refreshedById.get(key);
+      if (!entry) continue;
+      for (const s of entry.sessions) refreshedSessions.add(s);
+      for (const t of entry.tids) refreshedTids.add(t);
+    }
+    return { refreshedSessions, refreshedTids };
+  };
+  let api;
+  const login = {
+    rows: () => resolveRows(),
+    check: config => {
+      const currentRows = resolveRows();
+      const { refreshedSessions, refreshedTids } = collectRefreshed(currentRows);
+      return checkLoginRequest(currentRows, config, {
+        appName: app_name,
+        platName: order?.plat_name,
+        refreshedSessions,
+        refreshedTids
+      });
+    },
+    isAllowedTid: tid => {
+      if (!tid) return false;
+      const target = String(tid);
+      const currentRows = resolveRows();
+      if (currentRows.some(row => row?.tid && String(row.tid) === target)) {
+        return true;
+      }
+      const { refreshedTids } = collectRefreshed(currentRows);
+      return refreshedTids.has(target);
+    },
+    allowRefreshed: ({ mobile, session_id, tid } = {}) => {
+      if (!mobile) return false;
+      const currentRows = resolveRows();
+      const matched = currentRows.filter(row => row.mobile === mobile);
+      if (!matched.length) return false;
+      for (const row of matched) {
+        const key = String(row.id);
+        let entry = refreshedById.get(key);
+        if (!entry) {
+          entry = { sessions: new Set(), tids: new Set() };
+          refreshedById.set(key, entry);
+        }
+        if (session_id) entry.sessions.add(String(session_id));
+        if (tid) entry.tids.add(String(tid));
+      }
+      return true;
+    },
+    api: () => api
+  };
+  api = factory({ app_name, group: info.sfc_group_id, login });
+  return api;
+}
+
+export function bindOrderCinemaApi(strategy, order, rows) {
+  const api = createOrderCinemaApi(order, rows);
+  if (!strategy || typeof strategy !== "object") return api;
+  if ("appApi" in strategy && strategy.appApi) strategy.appApi = api;
+  const applyToManager = target => {
+    if (target && typeof target === "object" && "appApi" in target) {
+      target.appApi = api;
+    }
+  };
+  for (const slot of MANAGER_SLOTS) {
+    const current = strategy[slot];
+    applyToManager(current);
+    if (rows) {
+      let holder = current;
+      Object.defineProperty(strategy, slot, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return holder;
+        },
+        set(next) {
+          applyToManager(next);
+          holder = next;
+        }
+      });
+    } else {
+      const desc = Object.getOwnPropertyDescriptor(strategy, slot);
+      if (desc && (desc.get || desc.set)) {
+        Object.defineProperty(strategy, slot, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: current
+        });
+      }
+    }
+  }
+  return api;
+}

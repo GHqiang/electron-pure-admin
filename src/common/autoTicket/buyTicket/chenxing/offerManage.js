@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 晨星报价管理模块
  *
@@ -22,7 +23,6 @@ import {
   roundToHalf,
   formatErrInfo,
   isDateInCurrentMonth,
-  getCinemaLoginInfoList,
   calculateMarkup,
   isSpecialMemberActivity
 } from "@/utils/utils";
@@ -569,7 +569,7 @@ class getChenxingOfferPrice extends BaseOfferPrice {
    */
   async fetchAvailableCards(order, cinemaCode) {
     const { ticket_num, app_name } = order;
-    const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+    const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
       .filter(item => item.app_name === app_name && item.mobile)
       .map(item => item.mobile);
 
@@ -816,7 +816,7 @@ class getChenxingOfferPrice extends BaseOfferPrice {
       ticketNum
     );
     if (validFixedRules.length) {
-      const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+      const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
         .filter(
           item =>
             item.app_name === order.app_name && item.mobile && item.session_id
@@ -826,7 +826,7 @@ class getChenxingOfferPrice extends BaseOfferPrice {
         fixedAmountRuleList: validFixedRules,
         appQuanTypeList,
         useMobileList,
-        order: { app_name: order.app_name, ticket_num: ticketNum },
+        order: { ...order, ticket_num: ticketNum },
         logger: this.logger
       });
     }

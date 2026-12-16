@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * UME报价管理模块
  *
@@ -19,7 +20,6 @@ import {
   offerRuleMatch,
   roundToHalf,
   formatErrInfo,
-  getCinemaLoginInfoList,
   calcCount,
   getCurrentDay,
   isDateInCurrentMonth,
@@ -366,7 +366,7 @@ class getUmeOfferPrice extends BaseOfferPrice {
           });
         }
       }
-      const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+      const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
         .filter(
           item =>
             item.app_name === order.app_name && item.mobile && item.session_id
@@ -706,7 +706,7 @@ class getUmeOfferPrice extends BaseOfferPrice {
             : item.monthly_usage || 0
         }));
         this.logger.infoSave("获取该影院已维护会员卡列表返回", { list });
-        const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+        const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
           .filter(
             item => item.app_name === app_name && item.mobile && item.session_id
           )

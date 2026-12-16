@@ -1,3 +1,4 @@
+import { checkLoginAccess } from "./loginMapping";
 // 报价队列基类
 // 提取所有平台报价队列的公共逻辑
 
@@ -40,12 +41,7 @@ import {
   stopFetchAlarmMonitor,
   countFetchFailLogs
 } from "./fetchAlarmMonitor.js";
-import {
-  acquireOfferAppGateSlot,
-  getOfferAppGateLimit,
-  resolveOfferAppGateConfig
-} from "./offerAppGate.js";
-import { resolveGateStatsContext } from "./gateCapacityConfig.js";
+import { enterAppGate, releaseAfterWork, withAppGate } from "./appGateEntry";
 import { checkFilmBlocked } from "@/utils/blockedFilm.js";
 // T0-5 拉单 owner 本机分发（off 模式无任何副作用）
 import {
@@ -220,6 +216,7 @@ export default class BaseOfferQueue {
       if (!rule) return;
       const res = await svApi.queryLoginList({ rule });
       const records = (res?.data?.loginList || []).map(item => ({
+        id: item.id,
         app_name: item.app_name,
         mobile: item.mobile,
         session_id: item.session_id,
@@ -606,38 +603,10 @@ export default class BaseOfferQueue {
 
   /**
    * 申请设备内按 app_name 的执行通道（跨平台队列共享；默认关闭）
-   * 必须与 finally 中 release 成对；异常/关闭时返回 null（放行，不阻塞报价）
+   * 由外层 finally 释放，底层异步报价未结束时延后释放
    */
   async _acquireOfferAppGateLease(order) {
-    try {
-      if (this.isTestOrder) return null;
-      const config = resolveOfferAppGateConfig(dictStore.dictInfo || {});
-      if (config.mode === "off") return null;
-      const appName =
-        order?.app_name || order?.appName || this.getSeriesKey(order);
-      const appType =
-        order?.app_type_code || GET_APP_INFO(appName)?.app_type_code || "";
-      const limit = getOfferAppGateLimit(config, appName, appType);
-      const offerEndTime = Number(order?.offer_end_time);
-      const gateStats = await resolveGateStatsContext({ appName, appType });
-      const priority =
-        Number.isFinite(offerEndTime) && order?.offer_end_time
-          ? offerEndTime
-          : Number.MAX_SAFE_INTEGER;
-      return await acquireOfferAppGateSlot(appName, {
-        mode: config.mode,
-        limit,
-        priority,
-        kind: "offer",
-        appType,
-        deadlineAt: Number.isFinite(offerEndTime) ? offerEndTime : null,
-        deviceId: gateStats.deviceId,
-        statsEnabled: gateStats.enabled
-      });
-    } catch (error) {
-      console.warn("获取应用级报价执行通道异常，放行", error);
-      return null;
-    }
+    return enterAppGate(order.app_name || order.appName, "offer", order);
   }
 
   /**
@@ -1151,6 +1120,7 @@ export default class BaseOfferQueue {
   async _orderHandleForAccount(order) {
     const logger = new Logger({ logType: 1 });
     let gateLease = null;
+    let pendingOffer;
     try {
       if (this.isRunning || this.isTestOrder) {
         logger.init(order);
@@ -1274,24 +1244,23 @@ export default class BaseOfferQueue {
           const priceDeadlineAt = offerDeadlineAt - submitReserveMs;
           const timeoutFlag = { value: false };
           let timeoutTimer = null;
-          const gateMode =
-            gateLease?.mode ||
-            resolveOfferAppGateConfig(dictStore.dictInfo || {}).mode ||
-            "off";
+          const gateMode = gateLease.mode;
+          pendingOffer = this.singleOffer({
+            gateLease,
+            order,
+            offerList: [], // 动态调价暂时不用先传空
+            logger,
+            timeoutFlag,
+            deadlineAt: offerDeadlineAt,
+            priceDeadlineAt,
+            timeoutGuardEnabled,
+            queueWaitMs,
+            gateWaitMs: gateLease ? gateLease.waitedMs : null,
+            gateMode,
+            gateStartedAt: gateLease?.startedAt ?? null
+          });
           offerResult = await Promise.race([
-            this.singleOffer({
-              order,
-              offerList: [], // 动态调价暂时不用先传空
-              logger,
-              timeoutFlag,
-              deadlineAt: offerDeadlineAt,
-              priceDeadlineAt,
-              timeoutGuardEnabled,
-              queueWaitMs,
-              gateWaitMs: gateLease ? gateLease.waitedMs : null,
-              gateMode,
-              gateStartedAt: gateLease?.startedAt ?? null
-            }),
+            pendingOffer,
             new Promise(resolve => {
               timeoutTimer = setTimeout(
                 () => {
@@ -1336,7 +1305,7 @@ export default class BaseOfferQueue {
       console.error("订单执行报价异常", error);
     } finally {
       try {
-        gateLease?.release?.();
+        releaseAfterWork(gateLease, pendingOffer);
       } catch (error) {
         console.warn("释放应用级报价执行通道异常", error);
       }
@@ -1350,7 +1319,14 @@ export default class BaseOfferQueue {
    * @param {Array} params.offerList - 报价列表（可选）
    * @returns {Promise<Object>} 报价结果
    */
-  async singleOffer({
+  async singleOffer(params) {
+    const { order, gateLease } = params;
+    return withAppGate(order.app_name || order.appName, "offer", order, gateLease,
+      scope => this._singleOffer({ ...params, gateLease: scope }));
+  }
+
+  async _singleOffer({
+    gateLease,
     order,
     offerList = [],
     logger,
@@ -1392,6 +1368,7 @@ export default class BaseOfferQueue {
       }
 
       result = await offerExample.getEndOfferPrice({
+        gateLease,
         order,
         offerList,
         deadlineAt,
@@ -1538,6 +1515,7 @@ export default class BaseOfferQueue {
         log.infoSave("测试单不提交报价", logParams);
         return { res: { msg: "测试单暂不报价" }, offerRule };
       }
+      checkLoginAccess(order);
       const res = await platformAdapter.submitOffer(offerParams, {
         logger: log
       });
@@ -1587,11 +1565,13 @@ export default class BaseOfferQueue {
         cacheHit: result?.cacheHit
       };
     } catch (error) {
-      log.errorSave("单个报价异常", { error });
+      const loginDenied = error?.message?.startsWith("loginPlatformMap");
+      log.errorSave(loginDenied ? error.message : "单个报价异常", { error });
       // 透传 cinemaInfo/cacheHit：异常前若 getEndOfferPrice 已执行，result 可能有值
       // 用可选链兜底，无值时不影响失败记录写入（third_party_ids 会留空）
       return {
         offerRule,
+        ...(loginDenied ? { err_msg: error.message } : {}),
         cinemaInfo: result?.cinemaInfo,
         cacheHit: result?.cacheHit
       };

@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 卡券相关的通用工具方法（跨系列复用）
  *
@@ -12,7 +13,6 @@
  */
 import {
   getCurrentDay,
-  getCinemaLoginInfoList,
   isDateInCurrentMonth,
   formatErrInfo,
   getCurrentTime
@@ -66,8 +66,8 @@ export function normalizeCardUsage(list) {
  * @param {string} app_name - 影院标识（appFlag/app_name）
  * @returns {Array<string>} mobile 列表
  */
-export function getLoginMobileList(app_name) {
-  return (getCinemaLoginInfoList() || [])
+export function getLoginMobileList(app_name, order) {
+  return (orderLogins(order, !order?.need_unsplit_login) || [])
     .filter(i => i.app_name === app_name && i.mobile && i.session_id)
     .map(i => i.mobile);
 }
@@ -80,8 +80,13 @@ export function getLoginMobileList(app_name) {
  * @param {Array<string>} [useMobileList] - 预先算好的手机号列表（可选）
  * @returns {Array<Object>}
  */
-export function filterCardsByLoginMobiles(cardList, app_name, useMobileList) {
-  const mobiles = useMobileList || getLoginMobileList(app_name);
+export function filterCardsByLoginMobiles(
+  cardList,
+  app_name,
+  useMobileList,
+  order
+) {
+  const mobiles = useMobileList || getLoginMobileList(app_name, order);
   return (cardList || []).filter(i => mobiles.includes(i.mobile));
 }
 
@@ -154,6 +159,7 @@ export function sortCardsPreferLinkedCinema(cardList) {
  * @returns {Promise<Array<Object>>} 可用卡列表
  */
 export async function getUsableCardListCommon({
+  order,
   appFlag,
   cinema_id,
   ticket_num,
@@ -170,6 +176,7 @@ export async function getUsableCardListCommon({
     });
     const rawCardList = res?.data?.cardList || [];
     return buildUsableCardList({
+      order,
       rawCardList,
       appFlag,
       cinemaIdOrCode: cinema_id,
@@ -311,6 +318,7 @@ export async function getQuanInfoCommon({ quan_value, app_name, logger }) {
  * @returns {Array<Object>} 可用卡列表
  */
 export function buildUsableCardList({
+  order,
   rawCardList,
   appFlag,
   cinemaIdOrCode,
@@ -318,8 +326,8 @@ export function buildUsableCardList({
   logger
 }) {
   let list = normalizeCardUsage(rawCardList || []);
-  const useMobileList = getLoginMobileList(appFlag);
-  list = filterCardsByLoginMobiles(list, appFlag, useMobileList);
+  const useMobileList = getLoginMobileList(appFlag, order);
+  list = filterCardsByLoginMobiles(list, appFlag, useMobileList, order);
   list = filterCardsByUsageLimit(list, ticket_num);
   list = filterCardsByCinemaLink(list, cinemaIdOrCode);
   list = sortCardsPreferLinkedCinema(list);
@@ -378,6 +386,7 @@ export async function getQuanTypeListByAppCommon({ app_name, mobile, logger }) {
  * @returns {Promise<Array<string>>} 排序后的手机号列表
  */
 export async function getSortPhoneByQuanTypeListCommon({
+  order,
   app_name,
   quan_value,
   ticket_num,
@@ -392,7 +401,7 @@ export async function getSortPhoneByQuanTypeListCommon({
     const quanTypeRes = await svApi.queryQuanTypeList(params);
     const quanValueList = (quan_value || "").split(",").filter(Boolean);
     const quanTypeList = quanTypeRes?.data?.quanTypeList || [];
-    const useMobileList = getLoginMobileList(app_name);
+    const useMobileList = getLoginMobileList(app_name, order);
     const sortedPhones = sortPhonesByQuanValueAndStock({
       quanTypeList,
       quanValueList,

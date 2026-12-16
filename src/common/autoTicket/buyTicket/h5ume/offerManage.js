@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * H5UME报价管理模块
  *
@@ -19,7 +20,6 @@ import {
   offerRuleMatch,
   roundToHalf,
   formatErrInfo,
-  getCinemaLoginInfoList,
   calculateMarkup,
   getTargetCinemaCommon,
   findMostRepeatedChars,
@@ -423,7 +423,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
           });
         }
       }
-      const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+      const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
         .filter(
           item =>
             item.app_name === order.app_name && item.mobile && item.session_id
@@ -640,7 +640,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
       umeToken: session_id
     };
     const { app_name, need_unsplit_login } = order;
-    const currentMobile = getCinemaLoginInfoList(!need_unsplit_login).find(
+    const currentMobile = orderLogins(order || this.order, !need_unsplit_login).find(
       item =>
         item.app_name === app_name &&
         item.mobile &&
@@ -1008,7 +1008,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
     const { appFlag } = this;
     let { cinemaLinkId, hallId, scheduleId, scheduleKey, seatIds, session_id } =
       data;
-    const targetLoginList = getCinemaLoginInfoList(
+    const targetLoginList = orderLogins(this.order,
       !this.order?.need_unsplit_login
     ).filter(
       item =>
@@ -1100,7 +1100,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
           : item.monthly_usage || 0
       }));
       this.logger.infoSave("获取该影院已维护会员卡列表返回", { list });
-      const useMobileList = getCinemaLoginInfoList(
+      const useMobileList = orderLogins(this.order,
         !this.order?.need_unsplit_login
       )
         .filter(

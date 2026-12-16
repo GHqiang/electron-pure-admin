@@ -217,7 +217,7 @@ export default class UmeSeatManage {
           seatList: newSeatList,
           lockseat,
           lockSeatParams: params
-        });
+        }, this.order);
         if (!res) {
           return Promise.reject(error);
         } else {

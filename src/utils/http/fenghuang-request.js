@@ -185,7 +185,7 @@ const getUrl = (token, sid, url, params) => {
   return path;
 };
 
-const createAxios = ({ app_name, timeout = 20 }) => {
+const createAxios = ({ app_name, login, timeout = 20 }) => {
   let logger = new Logger({ logType: 4 });
   // 创建axios实例
   const instance = axios.create({
@@ -236,7 +236,10 @@ const createAxios = ({ app_name, timeout = 20 }) => {
         //   url: config.url
         // });
 
-        const sidRes = await APP_API_OBJ[app_name].authRefresh({
+        if (login && currentTid && !login.isAllowedTid?.(currentTid)) {
+          throw new Error("loginPlatformMap 拦截未授权刷新令牌");
+        }
+        const sidRes = await (login ? login.api() : APP_API_OBJ[app_name]).authRefresh({
           refreshToken: currentTid
           // refreshToken: "21535bd8e2a04628aaec270011f3482e"
         });
@@ -248,10 +251,14 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           const newTid = sidRes.refreshToken;
           const mobile = config.mobile;
 
-          // 确保只更新对应手机号的会话
-          newSidObj[mobile] = newSid;
-          newTidObj[mobile] = newTid;
-          newTidObj[mobile + "_UpdateTime"] = +new Date();
+          if (!login || login.allowRefreshed?.({ mobile, session_id: newSid, tid: newTid })) {
+            // 确保只更新对应手机号的会话
+            newSidObj[mobile] = newSid;
+            newTidObj[mobile] = newTid;
+            newTidObj[mobile + "_UpdateTime"] = +new Date();
+          } else {
+            throw new Error("loginPlatformMap 刷新返回账号不在允许集合");
+          }
           // console.log("newSidObj", newSidObj);
           // console.log("newTidObj", newTidObj);
           // logger.infoSave("更新会话缓存", {
@@ -282,6 +289,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
             transferTip: `${app_label}登录失效，请检查登录信息维护`
           });
         }
+        if (error?.message?.startsWith("loginPlatformMap")) throw error;
         // throw error;
       } finally {
         // 无论成功失败都清理队列
@@ -298,6 +306,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     async config => {
+      login?.check(config);
       config.headers["Content-Type"] = "application/x-www-form-urlencoded";
       // 仅处理 MTOP 请求（路径以 /fenghuang 开头）
       if (!config.url.startsWith("/fenghuang")) return config;
@@ -305,18 +314,18 @@ const createAxios = ({ app_name, timeout = 20 }) => {
       if (!tokenC && !config.url.includes("cinema.citycinemas.get")) {
         // 此处是为了更新newToken
         try {
-          await APP_API_OBJ[app_name].getCinemaList({});
+          await (login ? login.api() : APP_API_OBJ[app_name]).getCinemaList({});
         } catch (error) {
           console.error("获取影院列表失败", error);
         }
       }
-      let targetLoginList = getCinemaLoginInfoList().filter(
+      let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
         item => item.app_name === app_name && item.mobile && item.session_id
       );
       // 登录标识：larkSid
       // e6b99a4fe34244d680a8e57ae79eff3b
-      config.sid = targetLoginList?.[0]?.session_id || "";
-      config.tid = targetLoginList?.[0]?.tid || "";
+      config.sid = config.__selectedSid || targetLoginList?.[0]?.session_id || "";
+      config.tid = config.__selectedTid || targetLoginList?.[0]?.tid || "";
       if (config.data?.fenghuangToken) {
         config.sid = config.data?.fenghuangToken;
         config.tid = targetLoginList.find(
@@ -326,7 +335,9 @@ const createAxios = ({ app_name, timeout = 20 }) => {
       }
       // console.log('config.sid', config.sid, targetLoginList)
       config.tidUpdateTime = targetLoginList.find(
-        itemA => itemA.session_id === config.sid
+        itemA =>
+          itemA.session_id === config.sid ||
+          (config.mobile && itemA.mobile === config.mobile)
       )?.update_time;
       if (config.tidUpdateTime) {
         config.tidUpdateTime = +new Date(config.tidUpdateTime);
@@ -335,7 +346,9 @@ const createAxios = ({ app_name, timeout = 20 }) => {
       if (!config.mobile) {
         // 每个登录信息的tid不会变的
         config.mobile = targetLoginList.find(
-          itemA => itemA.tid === config.tid
+          itemA =>
+            (config.tid && itemA.tid === config.tid) ||
+            (config.sid && itemA.session_id === config.sid)
         )?.mobile;
       } else {
         // console.warn("重试的请求", config);
@@ -343,20 +356,17 @@ const createAxios = ({ app_name, timeout = 20 }) => {
       const mobile = config.mobile;
       // console.log('newTidObj', newTidObj, 'mobile', mobile, config.tidUpdateTime)
       // 如果对应的手机号的token有新的直接获取新的
-      if (
-        mobile &&
-        newSidObj[mobile] &&
-        newTidObj[mobile + "_UpdateTime"] > config.tidUpdateTime
-      ) {
+      const refreshedIsNewer =
+        !config.tidUpdateTime ||
+        newTidObj[mobile + "_UpdateTime"] > config.tidUpdateTime;
+      if (mobile && newSidObj[mobile] && refreshedIsNewer) {
         config.sid = newSidObj[mobile];
       }
-      if (
-        mobile &&
-        newTidObj[mobile] &&
-        newTidObj[mobile + "_UpdateTime"] > config.tidUpdateTime
-      ) {
+      if (mobile && newTidObj[mobile] && refreshedIsNewer) {
         config.tid = newTidObj[mobile];
       }
+      if (config.sid) config.__selectedSid = config.sid;
+      if (config.tid) config.__selectedTid = config.tid;
       // 保存原始参数和原始URL
       if (!config.originalData) {
         config.originalData = {

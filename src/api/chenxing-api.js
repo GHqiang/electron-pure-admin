@@ -4,9 +4,10 @@
 
 import createAxios from "@/utils/http/chenxing-request";
 import { GET_APP_INFO } from "@/common/constant";
-const createApi = ({ app_name }) => {
+const createApi = ({ app_name, login }) => {
   // 启用新版本服务影院列表
   let axios = createAxios({
+    login,
     app_name: app_name
   });
   let api_version = GET_APP_INFO(app_name)?.api_version;

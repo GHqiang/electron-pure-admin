@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * SFC报价管理模块
  *
@@ -19,7 +20,6 @@ import {
   offerRuleMatch,
   roundToHalf,
   formatErrInfo,
-  getCinemaLoginInfoList,
   getCurrentDay,
   isDateInCurrentMonth,
   mulDecimal
@@ -371,10 +371,10 @@ class getSfcOfferPrice extends BaseOfferPrice {
    * @param {Array} params.offerList - 报价列表（可选）
    * @returns {Promise<Object>} 报价结果 { err_msg, err_info, endPrice, offerRule }
    */
-  async getEndOfferPrice({ order, offerList }) {
+  async getEndOfferPrice(params) {
     try {
       // 调用基类方法
-      const result = await super.getEndOfferPrice({ order, offerList });
+      const result = await super.getEndOfferPrice(params);
 
       // SFC特殊逻辑：检查系统是否异常（连续两个订单创建失败）
       if (result.endPrice) {
@@ -491,7 +491,7 @@ class getSfcOfferPrice extends BaseOfferPrice {
         }
       }
       if (fixedAmountRuleList.length) {
-        const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+        const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
           .filter(
             item =>
               item.app_name === order.app_name && item.mobile && item.session_id
@@ -836,7 +836,7 @@ class getSfcOfferPrice extends BaseOfferPrice {
             : item.monthly_usage || 0
         }));
         this.logger.infoSave("获取该影院已维护会员卡列表返回", { list });
-        const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+        const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
           .filter(
             item => item.app_name === app_name && item.mobile && item.session_id
           )

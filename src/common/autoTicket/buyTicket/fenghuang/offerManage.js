@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 凤凰报价管理模块
  *
@@ -22,7 +23,6 @@ import {
   roundToHalf,
   formatErrInfo,
   isDateInCurrentMonth,
-  getCinemaLoginInfoList,
   calculateMarkup
 } from "@/utils/utils";
 import svApi from "@/api/sv-api";
@@ -235,7 +235,7 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
       // this.logger.infoSave("从座位信息获取会员价");
       let useCardMobileList = cardList?.map(item => item.mobile) || [];
       // 获取该影院的可用手机号列表
-      const useLoginList = getCinemaLoginInfoList(
+      const useLoginList = orderLogins(order || this.order,
         !order?.need_unsplit_login
       ).filter(
         item =>
@@ -605,7 +605,7 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
    */
   async fetchAvailableCards(order, cinemaLinkId) {
     const { ticket_num, app_name } = order;
-    const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+    const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
       .filter(item => item.app_name === app_name && item.mobile)
       .map(item => item.mobile);
 
@@ -864,7 +864,7 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
       ticketNum
     );
     if (validFixedRules.length) {
-      const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+      const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
         .filter(
           item =>
             item.app_name === order.app_name && item.mobile && item.session_id
@@ -874,7 +874,7 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
         fixedAmountRuleList: validFixedRules,
         appQuanTypeList,
         useMobileList,
-        order: { app_name: order.app_name, ticket_num: ticketNum },
+        order: { ...order, ticket_num: ticketNum },
         logger: this.logger
       });
     }

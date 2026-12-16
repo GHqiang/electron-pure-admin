@@ -616,6 +616,7 @@ import {
   GET_APP_TYPE_LIST,
   TICKET_CODE_READY_EVENT
 } from "@/common/constant.js";
+import { checkLoginAccess } from "@/common/core/loginMapping";
 import {
   parseSeatText,
   resolveSeatChangeOrigin,
@@ -899,6 +900,12 @@ const dispatchTicketOrder = order => {
 // 派发前确认该院线出票队列已启动：未启动时事件会被 handleNewOrder 静默丢弃，
 // 但页面已经把记录置为 5，订单会卡在「重新出票中」且操作按钮消失（2026-10-23）
 const ensureTicketQueueStarted = order => {
+  try {
+    checkLoginAccess(order);
+  } catch (error) {
+    ElMessage.error(error.message);
+    return false;
+  }
   if (isTicketQueueRunningForOrder(order, window.__ticketQueueRegistry)) {
     return true;
   }

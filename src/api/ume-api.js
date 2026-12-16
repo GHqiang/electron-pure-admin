@@ -6,8 +6,9 @@
  */
 
 import createAxios from "@/utils/http/ume-request";
-const createApi = ({ app_name }) => {
+const createApi = ({ app_name, login }) => {
   let axios = createAxios({
+    login,
     app_name: app_name
   });
   if (app_name !== "yaolai") {

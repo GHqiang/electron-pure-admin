@@ -95,8 +95,8 @@ const getToken = async (app_name, IS_DEV) => {
   }
 };
 
-const paramsHandle = (params, app_name) => {
-  let targetLoginList = getCinemaLoginInfoList().filter(
+const paramsHandle = (params, app_name, login) => {
+  let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
     item => item.app_name === app_name && item.mobile && item.session_id
   );
   let token = targetLoginList?.[0]?.session_id || "";
@@ -105,6 +105,9 @@ const paramsHandle = (params, app_name) => {
   let api_version = appInfo?.api_version || "";
 
   if (api_version == "3.0C") {
+    const matchedLogin = params?.session_id
+      ? targetLoginList.find(item => item.session_id === params.session_id)
+      : targetLoginList?.[0];
     let config = {
       k: params?.session_id || token, // 登录接口返回token
       t: 5,
@@ -116,7 +119,7 @@ const paramsHandle = (params, app_name) => {
       channelNo: appInfo?.channelCode,
       channelCode: appInfo?.channelCode,
       // channelName: "中影嘉华-自营",
-      tenantId: targetLoginList?.[0]?.tid || "", // 登录接口返回
+      tenantId: matchedLogin?.tid || targetLoginList?.[0]?.tid || "", // 登录接口返回
       unifiedCode: params?.cinemaCode || undefined
       // cinemaCode: "33018961"
       // cinemaId: 405384
@@ -132,13 +135,14 @@ const paramsHandle = (params, app_name) => {
       ...config
     };
   } else if (api_version == "C") {
+    const effectiveToken = params?.session_id || token;
     let config = {
       api: "api",
       v: "1.0",
       timestamp: +new Date(),
       sign: "sign",
       data: {
-        k: params?.session_id || token, // 登录接口返回token,
+        k: effectiveToken, // 登录接口返回token,
         t: 5,
         r: 1,
         v: "V4.0.0",
@@ -147,7 +151,7 @@ const paramsHandle = (params, app_name) => {
         d: "microsoft",
         channelNo: appInfo?.channelCode,
         channelCode: appInfo?.channelCode,
-        tenantId: token.split(":")[0],
+        tenantId: effectiveToken.split(":")[0],
         unifiedCode: params.cinemaCode,
         // cinemaCode: "42011801",
         // cinemaId: "136365",
@@ -165,7 +169,7 @@ const paramsHandle = (params, app_name) => {
   }
 };
 export { paramsHandle };
-const createAxios = ({ app_name, timeout = 20 }) => {
+const createAxios = ({ app_name, login, timeout = 20 }) => {
   const instance = axios.create({
     baseURL: "",
     timeout: timeout * 1000
@@ -185,6 +189,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     async config => {
+      login?.check(config);
       if (GET_APP_INFO(app_name)) {
         // 限流冷却期内直接快速失败（仅幸福蓝海 + 仅只读查询）
         // 锁座/下单/支付/释放/取消等写接口永不被拦，避免座位残留或支付中断
@@ -225,21 +230,29 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           config.headers["Identity-Type"] = identityType;
         }
         config.headers["Content-Type"] = "application/json";
-        // 如果是c端401过期后重试不再处理参数和url
-        if (config.isRetry) return config;
+        // 如果是c端401过期或网络重试不再重复处理参数和url（避免覆盖已选session_id与重复拼接url）
+        if (config.isRetry || config.retryCount > 0) return config;
         // 处理参数
-        let targetLoginList = getCinemaLoginInfoList().filter(
+        let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
           item => item.app_name === app_name && item.mobile && item.session_id
         );
         let token = targetLoginList?.[0]?.session_id || "";
 
         if (config.method === "get") {
-          config.params = paramsHandle(config.params, app_name);
-          config.session_id = config.params?.session_id || token;
+          config.params = paramsHandle(config.params, app_name, login);
+          config.session_id =
+            config.params?.session_id ||
+            config.params?.k ||
+            config.params?.data?.k ||
+            token;
         } else {
           // POST请求，使用formData封装参数
-          config.data = paramsHandle(config.data, app_name);
-          config.session_id = config.data?.session_id || token;
+          config.data = paramsHandle(config.data, app_name, login);
+          config.session_id =
+            config.data?.session_id ||
+            config.data?.k ||
+            config.data?.data?.k ||
+            token;
         }
         config.headers["version"] = api_version;
 
@@ -301,7 +314,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
           let app_label = GET_APP_INFO(app_name).app_label;
           ElMessage.warning(`${app_label}登录失效，请重新设置登录信息`);
           let session_id = config?.session_id;
-          let targetLoginList = getCinemaLoginInfoList().filter(
+          let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
             item => item.app_name === app_name && item.mobile && item.session_id
           );
           let phone = targetLoginList.find(

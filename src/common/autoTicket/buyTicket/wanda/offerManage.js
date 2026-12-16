@@ -1,3 +1,4 @@
+import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 万达报价管理模块
  *
@@ -19,7 +20,6 @@ import {
   offerRuleMatch,
   roundToHalf,
   formatErrInfo,
-  getCinemaLoginInfoList,
   getCurrentDay,
   isDateInCurrentMonth
 } from "@/utils/utils";
@@ -535,7 +535,7 @@ class WandaOfferPrice extends BaseOfferPrice {
       ticketNum
     );
     if (validFixedRules.length) {
-      const useMobileList = getCinemaLoginInfoList(!order?.need_unsplit_login)
+      const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
         .filter(
           item =>
             item.app_name === order.app_name && item.mobile && item.session_id
@@ -545,7 +545,7 @@ class WandaOfferPrice extends BaseOfferPrice {
         fixedAmountRuleList: validFixedRules,
         appQuanTypeList,
         useMobileList,
-        order: { app_name: order.app_name, ticket_num: ticketNum },
+        order: { ...order, ticket_num: ticketNum },
         logger: this.logger
       });
     }

@@ -32,12 +32,7 @@ import { getPlatFeeRate } from "@/common/autoTicket/buyTicket/common/offerHelper
 import { withAgainSuccessRecordExtras } from "@/common/autoTicket/buyTicket/common/manualSeatChange";
 import { invalidateCinemaPriceCache } from "@/common/core/cinemaPriceCache";
 import { invalidateMemberPriceCache } from "@/common/core/memberPriceService";
-import {
-  acquireOfferAppGateSlot,
-  getOfferAppGateLimit,
-  resolveOfferAppGateConfig
-} from "@/common/core/offerAppGate";
-import { resolveGateStatsContext } from "@/common/core/gateCapacityConfig";
+import { enterAppGate } from "./appGateEntry";
 import { toRaw } from "vue";
 import { storeToRefs } from "pinia";
 import { useDataTableStore } from "@/store/offerRule";
@@ -696,35 +691,15 @@ export default class BaseTicketQueue {
           let gateLease = null;
           let res;
           try {
-            // 设备内按 app_name 的全局执行通道，出票优先级最高（priority=-Infinity），
-            // 与报价队列共用同一通道，避免同一影院账号被并发调用；字典默认 off 不生效
-            const gateConfig = resolveOfferAppGateConfig(
-              dictStore.dictInfo || {}
-            );
-            const appType = GET_APP_INFO(this.appFlag)?.app_type_code || "";
-            // 出票默认参与应用级通道（与报价共用、priority=-Infinity 最高优先）；
-            // 可通过 offerAppGateTicketEnabled=off 关闭出票参与；mode=off 时整体不生效
-            if (gateConfig.mode !== "off" && gateConfig.ticketEnabled) {
-              const gateStats = await resolveGateStatsContext({
-                appName: this.appFlag,
-                appType
+            if (order.app_name && order.app_name !== this.appFlag) {
+              logger.errorSave("订单与出票队列影院不一致");
+              continue;
+            }
+            gateLease = await enterAppGate(this.appFlag, "ticket", order);
+            if (gateLease.waitedMs > 0) {
+              logger.infoSave("出票等待应用级执行通道", {
+                app_name: this.appFlag, waited_ms: gateLease.waitedMs, gate_mode: gateLease.mode
               });
-              gateLease = await acquireOfferAppGateSlot(this.appFlag, {
-                mode: gateConfig.mode,
-                limit: getOfferAppGateLimit(gateConfig, this.appFlag, appType),
-                priority: -Infinity,
-                kind: "ticket",
-                appType,
-                deviceId: gateStats.deviceId,
-                statsEnabled: gateStats.enabled
-              });
-              if (gateLease?.waitedMs > 0) {
-                logger.infoSave("出票等待应用级执行通道", {
-                  app_name: this.appFlag,
-                  waited_ms: gateLease.waitedMs,
-                  gate_mode: gateLease.mode
-                });
-              }
             }
             if (!this.isTestOrder) {
               const queuedAccount = order.platform_account;
@@ -736,7 +711,7 @@ export default class BaseTicketQueue {
                 continue;
               }
             }
-            res = await this.orderHandle(order, logger);
+            res = await this.orderHandle(order, logger, gateLease);
           } finally {
             try {
               gateLease?.release?.();
@@ -783,7 +758,7 @@ export default class BaseTicketQueue {
    * @param {Logger} logger - 日志实例
    * @returns {Promise<Object>} 处理结果
    */
-  async orderHandle(order, logger) {
+  async orderHandle(order, logger, gateLease) {
     const ticketHandleStartAt = Date.now();
     const queueWaitMs = order._ticketEnqueueAt
       ? ticketHandleStartAt - order._ticketEnqueueAt
@@ -824,7 +799,7 @@ export default class BaseTicketQueue {
           }, ticketHandleTimeout);
         }
 
-        const res = await buyTicket.singleTicket();
+        const res = await buyTicket.singleTicket(gateLease);
         if (timeoutTimer) clearTimeout(timeoutTimer);
 
         logger.infoSave("订单出票执行完成", {

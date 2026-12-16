@@ -1,3 +1,6 @@
+import { bindOrderCinemaApi } from "@/common/index";
+import { checkLoginAccess, orderLogins } from "./loginMapping";
+import { withAppGate } from "@/common/core/appGateEntry";
 // 报价基类
 // 提取所有影院系列报价的公共逻辑
 
@@ -6,7 +9,6 @@ import {
   calculateMarkup,
   isCurrentTimeInRange,
   addDecimal,
-  getCinemaLoginInfoList
 } from "@/utils/utils.js";
 import { dictTable } from "@/store/dictTable";
 import { isPlatQuotedRule } from "@/common/platQuoteRule";
@@ -71,6 +73,11 @@ export default class BaseOfferPrice {
    * @returns {Promise<Object>} 报价结果 { endPrice, offerRule, order_number } 或 { err_msg, err_info, endPrice: null, offerRule }
    */
   async getEndOfferPrice(params = {}) {
+    return withAppGate(this.appFlag, "offer", params.order, params.gateLease,
+      () => this._getEndOfferPrice(params));
+  }
+
+  async _getEndOfferPrice(params) {
     const startedAt = Date.now();
     this._memberPriceQuoteMetric = {
       l0Hit: false,
@@ -219,6 +226,16 @@ export default class BaseOfferPrice {
     } = params;
     try {
       // 0. 持有订单对象：各系列 calculateCostProfit 取 plat_name/needInvoice 计算手续费率（getPlatFeeRate）依赖 this.order
+      const orderApp = order?.app_name || order?.appName;
+      if (
+        !order ||
+        orderApp !== this.appFlag ||
+        (order.plat_name && this.plat_name && order.plat_name !== this.plat_name)
+      ) {
+        throw new Error("报价影院或平台与策略不一致");
+      }
+      if (!order.app_name) order.app_name = orderApp;
+      if (this.plat_name) order.plat_name = this.plat_name;
       this.order = order;
       // 报价超时治理上下文（默认关闭）：单个订单的取价截止时间（为提交预留预算）
       this.deadlineAt = deadlineAt || 0;
@@ -233,6 +250,7 @@ export default class BaseOfferPrice {
       this._quoteStage = "init";
       const initStartedAt = Date.now();
       this.initModules(order);
+      bindOrderCinemaApi(this, order, checkLoginAccess(order));
       this._wrapQuoteApiCalls();
       const initMs = Date.now() - initStartedAt;
 
@@ -358,8 +376,15 @@ export default class BaseOfferPrice {
         this._memberPriceQuoteMetric.failureStage =
           this._quoteStage || "exception";
       }
-      this.logger?.errorSave("获取最终报价信息方法执行异常", error);
-      return this.buildErrorResponse();
+      const errLabel = error?.message?.startsWith("loginPlatformMap")
+        ? error.message
+        : "获取最终报价信息方法执行异常";
+      this.logger?.errorSave(errLabel, error);
+      const res = this.buildErrorResponse();
+      if (!res.err_msg && error?.message) {
+        res.err_msg = error.message;
+      }
+      return res;
     }
   }
 
@@ -527,11 +552,13 @@ export default class BaseOfferPrice {
    */
   getMemberPriceSessionId(order) {
     try {
-      const list = getCinemaLoginInfoList(!order?.need_unsplit_login) || [];
-      const target = list.find(
-        item =>
-          item.app_name === (order?.app_name || this.appFlag) && item.session_id
-      );
+      const targetOrder = order || this.order;
+      const appName = targetOrder?.app_name || targetOrder?.appName || this.appFlag;
+      const list = orderLogins(targetOrder, !targetOrder?.need_unsplit_login) || [];
+      const target =
+        list.find(
+          item => item.app_name === appName && item.mobile && item.session_id
+        ) || list.find(item => item.app_name === appName && item.session_id);
       return target?.session_id || "";
     } catch (error) {
       return "";

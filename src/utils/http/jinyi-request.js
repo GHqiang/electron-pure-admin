@@ -47,7 +47,7 @@ const isTimeoutError = error => {
 /** 是否跳过全局错误提示（如报价换座锁座失败） */
 const shouldShowErrorMessage = config => !config?.silentError;
 
-const createAxios = ({ app_name, timeout = 20 }) => {
+const createAxios = ({ app_name, login, timeout = 20 }) => {
   // 创建axios实例
   const instance = axios.create({
     baseURL: "",
@@ -60,6 +60,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
   // 请求拦截器
   instance.interceptors.request.use(
     config => {
+      login?.check(config);
       // 添加自定义配置标记
       config.__retryCount = config.__retryCount || 0;
       config.__startTime = Date.now();
@@ -72,7 +73,7 @@ const createAxios = ({ app_name, timeout = 20 }) => {
             : "multipart/form-data";
 
         // 猎人平台接口添加token
-        let targetLoginList = getCinemaLoginInfoList().filter(
+        let targetLoginList = (login ? login.rows() : getCinemaLoginInfoList()).filter(
           item => item.app_name === app_name && item.mobile && item.session_id
         );
         let targetInfo = targetLoginList?.[0] || "";
