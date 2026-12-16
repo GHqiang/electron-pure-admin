@@ -11,7 +11,13 @@
  * 动态调价 → 利润加价 → 夜间顶价 → 超限处理 → 成本/利润拆分。
  * 抽到这里后，新增/修改规则只需要改一处。
  */
-import { calcCount, roundToHalf, mulDecimal } from "@/utils/utils";
+import {
+  calcCount,
+  roundToHalf,
+  mulDecimal,
+  addDecimal,
+  subDecimal
+} from "@/utils/utils";
 import { ONE_STEP_PLAT_LIST, NO_FEE_PLAT_LIST } from "@/common/constant";
 
 /**
@@ -171,6 +177,58 @@ export function getPlatFeeRate(order) {
   if (plat_name === "yangcong") return 0.02;
   // 默认 1%
   return 0.01;
+}
+
+/**
+ * 计算「秒单/抢单提醒」口径的预计利润（麻花、票圣、无秒单接口平台共用单一实现）
+ *
+ * 公式：预计利润 = (报价 + 奖励 - 成本 - 手续费) × 票数
+ *
+ * ## 为什么抽到这里
+ * 麻花/票圣适配器的 `_getProfit` 与 `grabHint.js` 原本各写一份，2026-12-16 评审发现两份已经
+ * 静默漂移（grabHint 多了 cost_price 守卫、ticket_num 做了 Number 兜底）。统一到本函数，
+ * 后续调整口径只改一处。
+ *
+ * ## 守卫说明（与原 `_getProfit` 的差异，均为修复而非行为回退）
+ * - `cost_price` 缺失/非数字：原实现 `addDecimal(cost_price, ...)` 会对 `undefined` 抛
+ *   `[DecimalError] Invalid argument`，导致 submitOffer 整单抛错、报价失败；此处返回 NaN。
+ * - `cost_price = 0` 合法：零成本单本身有利润，不拦截（原 grabHint 的 `<= 0` 会误拦）。
+ * - `offer_end_amount` 缺失/非数字：原实现同样会抛 DecimalError；此处返回 NaN。
+ * - `ticket_num` 缺失/非数字：返回 NaN（与旧实现 `* undefined` 的 NaN 比较恒为 false 一致）。
+ * - `null` / `""` 一律按缺失处理：`Number(null)` 与 `Number("")` 都得 0 且 isFinite，
+ *   不显式拦会被误当成"报价/成本为 0"参与计算。
+ * - 非法输入必须返回 NaN 而不是 0：0 是合法利润值，阈值 "0"/负数时若返回 0 会被误判为
+ *   达标（误推提醒、误置 isDirectGetOrder=1）。
+ *
+ * @param {Object} offerRule - 报价规则（含 cost_price / offer_end_amount）
+ * @param {Object} order - 订单（含 plat_name / rewards / ticket_num / needInvoice）
+ * @returns {number} 预计利润；关键入参缺失或非法时返回 NaN
+ */
+export function calcGrabProfit(offerRule, order) {
+  if (!offerRule || !order) return NaN;
+  const { cost_price, offer_end_amount } = offerRule;
+  const { rewards = 0, ticket_num } = order;
+
+  // null / "" 按缺失处理（Number 均为 0 且 isFinite，需显式拦）
+  if (cost_price == null || cost_price === "") return NaN;
+  if (offer_end_amount == null || offer_end_amount === "") return NaN;
+  if (ticket_num == null || ticket_num === "") return NaN;
+
+  const cost = Number(cost_price);
+  const price = Number(offer_end_amount);
+  const ticketNum = Number(ticket_num);
+  if (!Number.isFinite(cost) || cost < 0) return NaN;
+  if (!Number.isFinite(price) || price < 0) return NaN;
+  if (!Number.isFinite(ticketNum) || ticketNum <= 0) return NaN;
+
+  // 手续费（统一走 getPlatFeeRate：免手续费名单 + 默认 1%，后续平台分档扩展只改一处）
+  const feeRate = getPlatFeeRate(order);
+  const shouxufei = mulDecimal(price, feeRate);
+  const rewardPrice = rewards > 0 ? (price * 100 * rewards) / 10000 : 0;
+  return (
+    subDecimal(addDecimal(price, rewardPrice), addDecimal(cost, shouxufei)) *
+    ticketNum
+  );
 }
 
 /**

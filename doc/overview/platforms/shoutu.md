@@ -1,6 +1,6 @@
 # 平台现状：守兔
 
-> 最后校订日期：2026-11-30
+> 最后校订日期：2026-12-16
 
 ## 基本信息
 
@@ -17,7 +17,8 @@
 - `platform-config.js` 中 `shoutu` 配置：`hasTransferFee: false`、`priceStep: 0.1`（0.1 步进报价，`constant.js` 的 `ONE_STEP_PLAT_LIST` 中也包含 `shoutu`）、`unlockBeforeTicket: true`、`needConfirmOrder: true`（需要确认接单）。
 - `ShoutuAdapter.fetchOrderList` 对待报价列表做了翻页加固（见代码注释）：接口固定每页上限 50 条（`PAGE_SIZE = 50`），单轮最多翻 `MAX_PAGE = 5` 页（上限 250 条）；翻页依据 `res?.data?.total` 与 `res?.data?.totalPage` 双保险终止，`totalPage` 取不到时用 `total` 估算，仍取不到则靠"当前页不满页"自然终止；单页失败时保留已拉到的数据降级返回，不再整轮返回空数组。
 - `ShoutuOfferQueue.fetchOrders` 将待报价原始字段 `orderUUID`→`id`、`unitInitPrice`→`tpp_price`、`maxPrice`→`supplier_max_price`、`orderId`→`order_number`，并额外取出 `needInvoice`（手续费分档依据）和 `isLovers`（是否情侣座）挂到订单对象上；`rewards` 固定为 0（注释"守兔无奖励，只有快捷"）。
-- 报价提交参数（`offerParams`）需要 `orderUUID`、`userUUID`（从 `localStorage` 的 `shoutuPlatUserUUID` 取）、`price`，与旧版 `useShoutuOffer` 保持一致。
+- 报价提交参数（`offerParams`）需要 `orderUUID`、`userUUID`（从 `localStorage` 的 `shoutuPlatUserUUID` 取）、`price`，并附带供适配器判断秒单利润的 `offerRule`/`order`；`ShoutuAdapter.submitOffer` 会先剔除后两者再调用接口和记录日志（含测试单/异常日志），实际提交仍与旧版 `useShoutuOffer` 保持一致。
+- 利润达标抢单提醒：守兔无秒单接口，`submitOffer` 在接口返回后异步调用 `maybeNotifyGrabHint(offerRule, order, log)`，按 `minGrabProfit` 阈值与 `calcGrabProfit`（手续费按 `getPlatFeeRate` 的 `needInvoice` 分档）判断，达标时推送 `msgType=16` 微信提醒，同平台同订单 10 分钟冷却；非法/缺失利润返回 `NaN` 不推送，提醒异常不影响报价主流程。
 - **手续费按 `needInvoice` 分档（当前生效的核心规则）**：守兔已不在免手续费名单 `NO_FEE_PLAT_LIST`（`constant.js` 第 26 行【已核实修正：原文误写"第 23 行"，23 行实际是 `MIN_ALLOW_OFFER_SJC`，`NO_FEE_PLAT_LIST` 定义在第 26 行】：`["haha", "mahua"]`，守兔已被移出）。统一费率函数 `getPlatFeeRate(order)`（`src/common/autoTicket/buyTicket/common/offerHelper.js`）对守兔订单的规则：
   - `needInvoice == 1`（需发票）→ 费率 1%（0.01）
   - `needInvoice == 0` 或字段缺失/异常（不需发票或取不到）→ 费率 6%（0.06，保守处理，避免少收）
@@ -56,3 +57,4 @@
 - `doc/changes/2026-08-11-守兔手续费按needInvoice分档整改说明.md`——当前生效的手续费分档规则（1%/6%）的完整设计与实施记录，含报价/出票两端口径统一、报价链路曾漏改 `needInvoice` 的修订说明。
 - `doc/changes/2026-07-25-待报价拉单分页改造说明.md`——守兔待报价拉单翻页加固方案（本文档"报价逻辑现状"中翻页上限 50/5页 的出处）。
 - `doc/changes/2026-08-19-各平台待出票订单日志补齐oldOrder.md`——核查守兔等平台"新的待出票订单"日志的 `oldOrder` 匹配键（`orderId`）与转换后 `order_number` 一致，未改动守兔业务逻辑。
+- `doc/changes/2026-12-16-利润阈值提醒修复与日志收口.md`——统一利润计算为 `calcGrabProfit`，修复非法利润在阈值 0 下误推提醒，收口接口参数与日志中的 `order`/`offerRule`。

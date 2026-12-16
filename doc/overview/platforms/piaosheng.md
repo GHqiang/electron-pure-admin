@@ -1,6 +1,6 @@
 # 平台现状：票圣（PiaoSheng）
 
-> 最后校订日期：2026-11-30
+> 最后校订日期：2026-12-16
 >
 > **命名澄清（先读这段）**：`src/common/platform/adapters/PiaoShengAdapter.js` 对应的平台中文名是**"票圣"**，
 > 不是"省APP"。"省APP"对应的是另一个独立文件 `ShengAdapter.js`（`platform-config.js` 中 key 为 `sheng`）。
@@ -34,7 +34,7 @@
 
 - `platform-config.js` 中 `piaosheng` 配置：`hasTransferFee: false`、`priceStep: 0.1`（`constant.js` 的 `ONE_STEP_PLAT_LIST` 中也包含 `piaosheng`）、`unlockBeforeTicket: false`（注释"票圣不需要解锁"，出票前流程与大多数平台不同）、`needConfirmOrder: true`。
 - `PiaoShengOfferQueue.fetchOrders` 将待报价原始字段映射：`salePrice`→`tpp_price`、`discountPriceUp`→`supplier_max_price`、`buyNum`→`ticket_num`、`standardId`→`cinema_code`、`biddingEndtime`→转时间戳的 `offer_end_time`、`buySeats`→`lockseat`；`rewards` 固定为 0（注释"票圣无奖励，只有快捷"）。
-- `PiaoShengAdapter.submitOffer` 支持"直接抢单"（`isDirectGetOrder`）特殊逻辑：当传入 `{ order_id, offerRule, order }` 形式的参数时，会内部换算成接口所需的 `putOrderId`/`biddingPrice`，并通过 `_getProfit(offerRule, order)` 估算预计利润；若 `localStorage.minGrabProfit` 设置了阈值且预计利润达标，则把 `isDirectGetOrder` 置为 `1`（与旧版 `useMahuaOffer.getProfit` 逻辑一致，注释中明确说明）。
+- `PiaoShengAdapter.submitOffer` 支持"直接抢单"（`isDirectGetOrder`）特殊逻辑：当传入 `{ order_id, offerRule, order }` 形式的参数时，会内部换算成接口所需的 `putOrderId`/`biddingPrice`，并通过 `_getProfit(offerRule, order)` 估算预计利润；若 `localStorage.minGrabProfit` 设置了阈值且预计利润达标，则把 `isDirectGetOrder` 置为 `1`。`_getProfit` 已委托 `offerHelper.calcGrabProfit(offerRule, order)`（与麻花、无秒单接口平台抢单提醒共用同一实现）：关键字段缺失/非法返回 `NaN`（不置 1），合法零成本/零利润返回数值 `0`；异常日志只记录 `apiParams`，不记录整单 `order`/`offerRule`。
 - `_getProfit` 中的手续费费率统一走 `getPlatFeeRate(order)`（`common/offerHelper.js`），票圣不在免手续费名单 `NO_FEE_PLAT_LIST`（`["haha", "mahua"]`）中，按默认 1% 计算（2026-08-11 整改后行为，之前是按 `NO_FEE_PLAT_LIST` 直接判断，行为等价，只是费率来源统一了）。
 
 ## 出票逻辑现状
@@ -65,6 +65,7 @@
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
 - `doc/changes/2026-08-04-影划算票圣麻花订单号关联整改说明.md`——票圣报价单号/出票单号关联整改的完整设计与实施记录（`plat_order_sn`/`order_number` 两字段方案），本文档"出票逻辑现状"中单号不一致部分的出处。
+- `doc/changes/2026-12-16-利润阈值提醒修复与日志收口.md`——记录票圣/麻花统一 `calcGrabProfit`、非法利润返回 `NaN`、异常日志剔除 `order`/`offerRule`。
 - `doc/changes/2026-08-11-守兔手续费按needInvoice分档整改说明.md`——该次整改同步把 `PiaoShengAdapter._getProfit` 的手续费费率改为统一走 `getPlatFeeRate(order)`（票圣按默认 1% 计算，行为与改造前等价）。
 - `doc/changes/2026-07-25-待报价拉单分页改造说明.md`——票圣待报价拉单 `pageLimit` 由 200 调整为 300（参数微调，未做翻页改造）。
 - `doc/changes/2026-07-14-批量同步新平台报价规则.md`——票圣作为新增平台被纳入"批量同步报价规则"功能的典型使用场景（参考猎人平台规则批量同步）。

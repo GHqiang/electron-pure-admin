@@ -1446,7 +1446,11 @@ export default class BaseOfferQueue {
       }
 
       if (this.isTestOrder) {
-        log.infoSave("测试单不提交报价", offerParams);
+        // 2026-12-16：offerParams 现可能附带整单 order/offerRule（麻花/票圣/芒果/守兔/影划算
+        // 的秒单判断字段），测试单日志只记接口参数，避免整单对象进日志
+        const { offerRule: _offerRule, order: _order, ...logParams } =
+          offerParams || {};
+        log.infoSave("测试单不提交报价", logParams);
         return { res: { msg: "测试单暂不报价" }, offerRule };
       }
       const res = await this.platformAdapter.submitOffer(offerParams, {

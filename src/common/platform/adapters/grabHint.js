@@ -8,41 +8,23 @@
  * 本函数只做判断 + 推送，不改报价参数、不影响出票流程；异常一律吞掉。
  */
 
-import {
-  mulDecimal,
-  addDecimal,
-  subDecimal,
-  sendWxPusherMessage
-} from "@/utils/utils.js";
-import { getPlatFeeRate } from "../../autoTicket/buyTicket/common/offerHelper.js";
+import { sendWxPusherMessage } from "@/utils/utils.js";
+import { calcGrabProfit } from "../../autoTicket/buyTicket/common/offerHelper.js";
 
 // 同一订单 10 分钟内只提醒一次，避免重复报价刷屏
 const COOLDOWN_MS = 10 * 60 * 1000;
 const sentMap = new Map();
 
 /**
- * 预计利润 = (报价 + 奖励 - 成本 - 手续费) × 票数（与麻花/票圣 _getProfit 一致）
- */
-function calcExpectProfit(offerRule, order) {
-  const { cost_price, offer_end_amount } = offerRule || {};
-  if (!cost_price || Number(cost_price) <= 0) return 0;
-  const price = Number(offer_end_amount || 0);
-  const rewards = Number(order?.rewards || 0);
-  const ticketNum = Number(order?.ticket_num || 0);
-  const shouxufei = mulDecimal(price, getPlatFeeRate(order));
-  const rewardPrice = rewards > 0 ? (price * 100 * rewards) / 10000 : 0;
-  return (
-    Number(
-      subDecimal(
-        addDecimal(price, rewardPrice),
-        addDecimal(Number(cost_price), shouxufei)
-      )
-    ) * ticketNum
-  );
-}
-
-/**
  * 利润达到 minGrabProfit 阈值时推送微信提醒。
+ *
+ * 阈值口径与麻花/票圣的 isDirectGetOrder 判定保持一致（2026-12-16 对齐）：
+ * - 阈值未配置（空串/null）→ 不推；
+ * - 阈值非数字 → `Number(...)` 得 NaN，比较恒为 false，等价于不推；
+ * - 阈值 <= 0（含 "0"）→ 实际利润非负时达标即推。麻花在阈值 "0" 时是「全秒单」，本函数同口径，
+ *   不再额外拦截（原实现 `threshold <= 0` 直接 return，会让同一配置在两类平台行为不同）；
+ *   利润缺失/非法时 calcGrabProfit 返回 NaN，比较恒为 false，不会被当成 0 元利润误推。
+ *
  * @param {Object} offerRule - 报价规则（含 cost_price / offer_end_amount）
  * @param {Object} order - 订单（含 plat_name / order_number / ticket_num 等）
  * @param {Object} [logger] - 日志器
@@ -54,12 +36,12 @@ export async function maybeNotifyGrabHint(offerRule, order, logger) {
       typeof window !== "undefined"
         ? window.localStorage?.getItem("minGrabProfit")
         : null;
-    if (!thresholdRaw || Number.isNaN(Number(thresholdRaw))) return;
+    if (!thresholdRaw) return;
     const threshold = Number(thresholdRaw);
-    if (threshold <= 0) return;
 
-    const expectProfit = calcExpectProfit(offerRule, order);
-    if (!(expectProfit >= threshold)) return;
+    // 预计利润与麻花/票圣共用 calcGrabProfit，避免两份实现漂移
+    const expectProfit = calcGrabProfit(offerRule, order);
+    if (!(Number(expectProfit) >= threshold)) return;
 
     const key = `${order.plat_name}:${order.order_number}`;
     const now = Date.now();

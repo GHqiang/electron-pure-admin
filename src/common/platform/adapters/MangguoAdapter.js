@@ -115,13 +115,14 @@ export default class MangguoAdapter extends BasePlatformAdapter {
    */
   async submitOffer(params, options = {}) {
     const log = this._getLogger(options);
+    // 秒单条件判断附加字段，剔除后再发给接口；提前到 try 外解构，
+    // 让 catch 分支也能只记接口参数（order/offerRule 是整单对象，不入日志）
+    const { offerRule, order, ...apiParams } = params || {};
     try {
-      // 秒单条件判断附加字段，剔除后再发给接口
-      const { offerRule, order, ...apiParams } = params || {};
       log.infoSave("提交报价参数", apiParams);
 
       if (this.isTestOrder) {
-        log.infoSave("测试单暂不进行报价", { params });
+        log.infoSave("测试单暂不进行报价", { params: apiParams });
         return { code: 1, msg: "测试单" };
       }
 
@@ -131,7 +132,7 @@ export default class MangguoAdapter extends BasePlatformAdapter {
       void maybeNotifyGrabHint(offerRule, order, log);
       return res;
     } catch (error) {
-      log.errorSave("提交报价异常", { error, params });
+      log.errorSave("提交报价异常", { error, params: apiParams });
     }
   }
 }

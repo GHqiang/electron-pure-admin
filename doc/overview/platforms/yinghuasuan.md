@@ -1,6 +1,6 @@
 # 平台现状：影划算（Yinghuasuan）
 
-> 最后校订日期：2026-11-30
+> 最后校订日期：2026-12-16
 
 ## 基本信息
 
@@ -17,7 +17,8 @@
 - 报价截止时间检查：`YinghuasuanOfferQueue` **未覆盖** `_shouldSkipOfferEndTimeCheck()`，`platform-config.js` 中 `yinghuasuan.features` 也**没有** `skipOfferEndTimeCheck` 字段 → 走基类默认值 `false`，标准截止时间校验生效。
 - 报价手续费率：`getPlatFeeRate` 中影划算走**默认分支 1%**（不在免手续费名单，不是守兔，不是洋葱特例）。
 - 价格步进：`platform-config.js` 中 `features.priceStep: 0.1`，且影划算**在** `constant.js` 的 `ONE_STEP_PLAT_LIST`（0.1 步进名单：yinghuasuan/haha/shoutu/mahua/piaosheng）中——两处取值一致，与蚂蚁（声明 0.1 但不在该名单）的不一致情况形成对照。
-- 报价提交参数：`offerParams: ({ order, price }) => ({ invitation_id: String(order.id), quote_price: String(price) })`，接口字段为 `invitation_id`、`quote_price`，两个值都强制转字符串；注释注明"与旧版 useYinghuasuanOffer 一致"。
+- 报价提交参数：`offerParams` 返回 `{ invitation_id: String(order.id), quote_price: String(price), offerRule, order }`，接口字段为 `invitation_id`、`quote_price`（两个值都强制转字符串）；`offerRule`/`order` 仅供适配器做秒单利润提醒判断，`YinghuasuanAdapter.submitOffer` 会先剔除再调用接口和记录日志（含测试单/异常日志）。
+- 利润达标抢单提醒：影划算无秒单接口，`submitOffer` 在接口返回后异步调用 `maybeNotifyGrabHint(offerRule, order, log)`；按 `localStorage.minGrabProfit` 阈值与 `calcGrabProfit`（默认 1% 手续费）判断，达标时推送 `msgType=16` 微信提醒，同平台同订单 10 分钟冷却；非法/缺失利润返回 `NaN` 不推送，提醒异常不影响报价主流程。
 - 订单号字段比其它三个平台更复杂：报价环节用 `invitation_id`（映射为内部 `id`/`order_number`/`order_sn`），存在"限时单"标记字段 `allow_last_time`（大于 0 表示需在该时间戳前出票，属于报价数据里携带的附加业务字段，当前队列代码只是透传该字段，未见额外的调度分支处理它）。
 
 ## 出票逻辑现状
@@ -47,11 +48,11 @@
 
 > 仅列最重要的 3~5 条，均来自 `doc/changes/`。
 
-- `2026-07-11-影划算不接单问题修复.md`：确认接单链路补充诊断日志（`confirmOrderRes` 记录 + 失败时 `logUpload`），**未新增重试机制**，失败仍是一次性放弃，当前代码即为此次修复后的状态。
 - `2026-08-04-影划算票圣麻花订单号关联整改说明.md`：确认影划算"报价单号/出票单号分离"（`order_number` 存报价单号、`plat_order_sn`/`order_sn` 存出票单号）的处理逻辑**已对齐、本次无需改动**，当前代码即为此状态。
 - `2026-07-25-待报价拉单分页改造说明.md`：确认影划算接口无分页、固定返回 500 条，本期保持现状，容量接近 500 时需重新评估。
 - `2026-10-21-非猎人平台拉单证据.md`：影划算是 C1/C2 拉单证据白名单**默认 Top5** 内的平台之一（`lieren,haha,mahua,yinghuasuan,mayi`）。
 - `2026-08-19-各平台待出票订单日志补齐oldOrder.md`：核查影划算待出票日志 `oldOrder` 匹配键无需修改。
+- `2026-12-16-利润阈值提醒修复与日志收口.md`：统一利润计算为 `calcGrabProfit`，修复非法利润在阈值 0 下误推提醒，收口接口参数与日志中的 `order`/`offerRule`。
 
 ## 关于"模板方法是否真正被使用"的核实结论
 

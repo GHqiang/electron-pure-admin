@@ -4,15 +4,12 @@
 import BasePlatformAdapter from "../../core/BasePlatformAdapter.js";
 import mahuaApi from "@/api/mahua-api.js";
 import {
-  subDecimal,
-  addDecimal,
-  mulDecimal,
   mockDelay,
   generateTicketImage,
   uploadBlobImage,
   sendWxPusherMessage
 } from "@/utils/utils.js";
-import { getPlatFeeRate } from "../../autoTicket/buyTicket/common/offerHelper.js";
+import { calcGrabProfit } from "../../autoTicket/buyTicket/common/offerHelper.js";
 
 /**
  * 麻花平台适配器
@@ -75,22 +72,12 @@ export default class MahuaAdapter extends BasePlatformAdapter {
 
   /**
    * 与旧版 useMahuaOffer.getProfit 一致：计算预计利润，用于 isDirectGetOrder
+   *
+   * 2026-12-16：实现统一收敛到 `calcGrabProfit`（与票圣、grabHint 共用同一份），
+   * 避免三处公式各自漂移。守卫差异见 offerHelper.calcGrabProfit 注释。
    */
   _getProfit(offerRule, order) {
-    if (!offerRule || !order) return 0;
-    const { cost_price, offer_end_amount } = offerRule;
-    const { rewards = 0, ticket_num } = order;
-    // 手续费（统一走 getPlatFeeRate：免手续费名单 + 默认 1%，后续平台分档扩展只改一处）
-    const feeRate = getPlatFeeRate(order);
-    let shouxufei = mulDecimal(Number(offer_end_amount || 0), feeRate);
-    const rewardPrice =
-      rewards > 0 ? (offer_end_amount * 100 * rewards) / 10000 : 0;
-    return (
-      subDecimal(
-        addDecimal(offer_end_amount, rewardPrice),
-        addDecimal(cost_price, shouxufei)
-      ) * ticket_num
-    );
+    return calcGrabProfit(offerRule, order);
   }
 
   /**
@@ -102,8 +89,8 @@ export default class MahuaAdapter extends BasePlatformAdapter {
    */
   async submitOffer(params, options = {}) {
     const log = this._getLogger(options);
+    let apiParams = params;
     try {
-      let apiParams = params;
       if (
         params &&
         params.order_id != null &&
@@ -137,7 +124,7 @@ export default class MahuaAdapter extends BasePlatformAdapter {
       log.infoSave("提交报价返回", res);
       return res;
     } catch (error) {
-      log.errorSave("提交报价异常", { error, params });
+      log.errorSave("提交报价异常", { error, params: apiParams });
     }
   }
 

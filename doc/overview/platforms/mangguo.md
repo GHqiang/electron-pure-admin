@@ -1,6 +1,6 @@
 # 平台现状：芒果（Mangguo）
 
-> 最后校订日期：2026-11-30
+> 最后校订日期：2026-12-16
 
 ## 基本信息
 
@@ -17,7 +17,8 @@
 - 报价截止时间检查：`MangguoOfferQueue` **未覆盖** `BaseOfferQueue._shouldSkipOfferEndTimeCheck()`，`platform-config.js` 中 `mangguo.features` 也**没有** `skipOfferEndTimeCheck` 字段 → 按基类默认值 `false`，即芒果走标准的 `minOfferHandleEndTime` 截止时间校验（距截止 ≤ 该毫秒数则跳过报价/移出队列），在 `findNextOrderToRun`、`orderHandle` 入口、`orderHandle` 提交前二次校验三处生效。
 - 报价手续费率：`getPlatFeeRate`（`src/common/autoTicket/buyTicket/common/offerHelper.js`）中芒果不在 `NO_FEE_PLAT_LIST`（仅 haha/mahua 免手续费）、不是 shoutu，走**默认分支 1%**。
 - 价格步进：`platform-config.js` 中 `features.priceStep: 1`（整数步进，非 0.1），且不在 `constant.js` 的 `ONE_STEP_PLAT_LIST`（0.1 步进名单：yinghuasuan/haha/shoutu/mahua/piaosheng）中，两处互相印证。
-- 价格单位换算：`offerParams: ({ order, price }) => ({ order_id: order.id, price: price * 100 })`——芒果提交报价时价格需要 ×100（代码注释明确标注"芒果平台价格需要乘以100"）。
+- 价格单位换算与提交参数：`offerParams` 返回 `{ order_id: order.id, price: price * 100, offerRule, order }`——芒果提交报价时价格需要 ×100（代码注释明确标注"芒果平台价格需要乘以100"）；`offerRule`/`order` 仅供适配器做秒单利润提醒判断，`MangguoAdapter.submitOffer` 会先解构剔除再调用接口和记录日志（含测试单/异常日志）。
+- 利润达标抢单提醒：芒果无秒单接口，`submitOffer` 在接口返回后会异步调用 `maybeNotifyGrabHint(offerRule, order, log)`；当 `localStorage.minGrabProfit` 配置了阈值且 `calcGrabProfit` 计算结果达标时，通过 `sendWxPusherMessage` 推送 `msgType=16`“符合秒单条件，请手动抢单”微信提醒，同平台同订单 10 分钟冷却；非法/缺失利润返回 `NaN` 不推送，提醒异常不影响报价主流程。
 - 报价提交 `submitOffer`：测试单模式（`isTestOrder`）直接返回 `{ code: 1, msg: "测试单" }`，不真实调用平台接口。
 
 ## 出票逻辑现状
@@ -47,6 +48,7 @@
 - `2026-08-19-各平台待出票订单日志补齐oldOrder.md`：核查芒果待出票日志 `oldOrder` 匹配键无需修改（与转换后 `order_number` 来源一致）。
 - `2026-10-21-非猎人平台拉单证据.md`：芒果接入 C1/C2 拉单证据采集（`_collectQuoteableOrders` + `_recordQuoteableEvidence`），白名单默认 Top5 不含芒果，需手动在 `pullEvidencePlatList` 字典中加入才会产生 C1/C2 记录。
 - `2026-10-17-报价规则影院code类型归一化.md`：排查指出芒果的 `cinema_code` 本身是字符串类型，不受该问题影响（问题只影响猎人平台的数字型 `cinema_code`）。
+- `2026-12-16-利润阈值提醒修复与日志收口.md`：统一利润计算为 `calcGrabProfit`，修复非法利润在阈值 0 下误推提醒，收口接口参数与日志中的 `order`/`offerRule`。
 
 ## 关于"模板方法是否真正被使用"的核实结论
 
