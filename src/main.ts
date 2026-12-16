@@ -82,6 +82,14 @@ getPlatformConfig(app).then(async config => {
     postMessage({ payload: "removeLoading" }, "*");
   });
 
+  // 运行配置（T0-4）：已登录时启动增量拉取；未登录不启动（避免 401 触发登录失效弹窗）
+  try {
+    const { runConfig } = await import("@/store/runConfig");
+    runConfig().start();
+  } catch (error) {
+    console.warn("[运行配置] 启动失败", error);
+  }
+
   // 崩溃自愈：主进程 reload 后带 crashRecovery 标记，自动恢复崩溃前运行的队列并上报取证日志
   try {
     const searchParams = new URLSearchParams(location.search);

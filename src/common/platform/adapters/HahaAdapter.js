@@ -202,6 +202,7 @@ export default class HahaAdapter extends BasePlatformAdapter {
         orderId: order.id
       },
       plat_name: "haha",
+      platformAccountId: this.platformAccountId,
       logger: log
     });
     if (!fileUrl) {

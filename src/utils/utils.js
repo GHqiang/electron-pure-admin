@@ -36,6 +36,7 @@ const tokens = platTokens();
 // console.log("user_id", user_id);
 
 import { getServerBaseUrl } from "@/common/serverHost";
+import { resolveUploadAuthToken } from "@/common/core/platformAccounts/credentialStore";
 import { isPlatQuotedRule } from "@/common/platQuoteRule";
 import {
   parseOfferTppRange,
@@ -3080,10 +3081,16 @@ window.generateTicketImage = generateTicketImage;
 // 影划算图片校验
 const yinghuasuanCheckImg = async data => {
   try {
-    const { logList, logger, ...params } = data;
+    const { logList, logger, platformAccountId, ...params } = data;
     const url =
       "https://merchant-api.yinghuasuan.com/broker/v1/order/local_img_ocr";
-    let headers = { Authorization: `${tokens.yinghuasuanRealToken}` };
+    let headers = {
+      Authorization: `${
+        platformAccountId
+          ? resolveUploadAuthToken("yinghuasuan", platformAccountId)
+          : tokens.yinghuasuanRealToken
+      }`
+    };
     const res = await axios.post(url, params, {
       headers
     });
@@ -3119,7 +3126,8 @@ const uploadBlobImage = async ({
   params,
   plat_name,
   logList,
-  logger
+  logger,
+  platformAccountId
 }) => {
   try {
     // 创建表单数据
@@ -3136,16 +3144,28 @@ const uploadBlobImage = async ({
     });
 
     let headers = { "Content-Type": "multipart/form-data" };
+    const accountToken =
+      platformAccountId !== undefined &&
+      platformAccountId !== null &&
+      String(platformAccountId) !== ""
+        ? resolveUploadAuthToken(plat_name, platformAccountId)
+        : "";
+    const hasAccountContext =
+      platformAccountId !== undefined &&
+      platformAccountId !== null &&
+      String(platformAccountId) !== "";
     if (plat_name === "yinghuasuan") {
-      headers.Authorization = tokens.yinghuasuanRealToken;
+      headers.Authorization = hasAccountContext
+        ? accountToken
+        : tokens.yinghuasuanRealToken;
     } else if (plat_name === "haha") {
-      headers.Token = tokens.hahaToken;
+      headers.Token = hasAccountContext ? accountToken : tokens.hahaToken;
     } else if (plat_name === "shoutu") {
-      headers.Token = tokens.shoutuToken;
+      headers.Token = hasAccountContext ? accountToken : tokens.shoutuToken;
     } else if (plat_name === "mahua") {
-      headers.Token = tokens.mahuaToken;
+      headers.Token = hasAccountContext ? accountToken : tokens.mahuaToken;
     } else if (plat_name === "piaosheng") {
-      headers.Token = tokens.piaoShengToken;
+      headers.Token = hasAccountContext ? accountToken : tokens.piaoShengToken;
     }
     // 使用正确的Axios配置发送请求
     const response = await axios.post(url, formData, { headers });
@@ -3167,6 +3187,7 @@ const uploadBlobImage = async ({
         new_path: res?.data?.new_path,
         file_url: res?.data?.file_url,
         pod: "2",
+        platformAccountId,
         logList,
         logger
       });
@@ -3822,7 +3843,48 @@ function isCurrentTimeInRange(x, y) {
   const endMinutes = y * 60; // y:00 = y*60 分钟
   return currentMinutes > startMinutes && currentMinutes < endMinutes;
 }
+/**
+ * 当前实例的 app_type（主进程 --app-type 启动参数，缺省 default）
+ * 数据源：preload 挂载的 window.instanceInfo（index.html 已覆盖 window.process，页面内读不到 argv）
+ * 用途：T0-4 运行配置维度、T0-5 拉单 owner 订阅、T0-7 gate 指标维度
+ * @returns {string} app_type；默认实例返回 "default"
+ */
+const getInstanceAppType = () => window.instanceInfo?.appType || "default";
+
+/**
+ * 本地兜底标识（仅在主进程未透传 deviceId/instanceId 时使用，例如浏览器调试模式）
+ * @param {string} key localStorage 键
+ * @returns {string} 标识
+ */
+const pickLocalInstanceId = key => {
+  let value = window.localStorage.getItem(key);
+  if (!value) {
+    value = `local-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(key, value);
+  }
+  return value;
+};
+
+/**
+ * 设备标识（机器级；同一台机器的多个 app_type 实例共用）
+ * 数据源：主进程 %APPDATA%/electron-pure-admin/device.json，经 preload 透传
+ * @returns {string} deviceId
+ */
+const getDeviceId = () =>
+  window.instanceInfo?.deviceId || pickLocalInstanceId("runConfigDeviceId");
+
+/**
+ * 实例标识（deviceId-appType；与服务端 run_instance 唯一键对应）
+ * @returns {string} instanceId
+ */
+const getInstanceId = () =>
+  window.instanceInfo?.instanceId ||
+  `${getDeviceId()}-${getInstanceAppType()}`;
+
 export {
+  getInstanceAppType, // 当前实例 app_type（缺省 default）
+  getDeviceId, // 设备标识（机器级）
+  getInstanceId, // 实例标识（deviceId-appType）
   extractLmaPoint, // 提取卢米埃 point_str 中的当前积分
   isCurrentTimeInRange, // 判断当前时间（本地时间）是否在x-y 时间段内
   getLongestPart, // 将字符串按特殊字符分割，并返回长度最长的子串

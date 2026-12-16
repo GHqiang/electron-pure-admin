@@ -13,6 +13,15 @@ import {
   stopFetchAlarmMonitor,
   countFetchFailLogs
 } from "./fetchAlarmMonitor.js";
+// T0-5 拉单 owner 本机分发（off 模式无任何副作用）
+import {
+  flushPullDispatchAck,
+  registerPullOwnerPlatform,
+  wrapAdapterListMethods
+} from "./pullOwner/index.js";
+import { ensurePlatformAccounts } from "./platformAccounts/accountService.js";
+import { resolveTicketOwner } from "./platformAccounts/ownership.js";
+import { createAccountView } from "./platformAccounts/requestContext.js";
 const dictStore = dictTable();
 
 /**
@@ -66,11 +75,21 @@ export default class BaseOrderFetcher {
     this._consecutiveFetchFailStart = 0;
     startFetchAlarmMonitor(this, 12, "待出票", 14);
 
+    // T0-5 拉单 owner：登记平台并幂等包装适配器列表方法（模式 off 时行为不变）
+    registerPullOwnerPlatform(this.platName);
+    wrapAdapterListMethods(this.platformAdapter, this.platName);
+    // T0-6：异步预热待出票/待确认账号凭据（不阻塞拉单；包装层每轮仍会按需补齐）
+    ensurePlatformAccounts(this.platName).catch(error => {
+      console.warn(`[平台账号] ${this.platName} 待出票凭据预加载异常`, error);
+    });
+
     while (this.isRunning) {
       await mockDelay(5);
       // 本轮拉单前统计平台级 logger 中"拉单失败"类 error 日志数（对比用）
       const failLogsBefore = countFetchFailLogs(this.logger);
       await this.fetchOrders();
+      // T0-5：本轮从本机分发取到的订单批量 ACK（未 ACK 由 hub 租约到期重放）
+      flushPullDispatchAck(this.platName);
       const failLogsAfter = countFetchFailLogs(this.logger);
       // 一轮拉单完成即刷新心跳（无论是否拉到订单）；fetchOrders 挂起/卡死时
       // 心跳不再刷新 → 超过阈值触发"无拉单日志"告警
@@ -166,7 +185,25 @@ export default class BaseOrderFetcher {
         let attempt;
         for (attempt = 1; attempt <= maxConfirmRetries; attempt++) {
           try {
-            await this.platformAdapter.confirmOrder(
+            // T0-6：先确定中标归属账号，再用该账号确认接单（不能用默认登录账号）
+            let accountId = String(
+              order.platform_account ||
+                (
+                  await resolveTicketOwner(order)
+                )?.ownerAccount ||
+                ""
+            );
+            if (!accountId) {
+              logger.warnSave("待出票订单归属不明确，跳过猎人确认接单", {
+                order_number: order.order_number
+              });
+              throw new Error("ticket_owner_ambiguous");
+            }
+            const confirmAdapter = createAccountView(
+              this.platformAdapter,
+              accountId
+            );
+            await confirmAdapter.confirmOrder(
               {
                 order_number: order.order_number
               },

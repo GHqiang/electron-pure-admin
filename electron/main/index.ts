@@ -1,7 +1,17 @@
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { appendFile, writeFile, mkdir, stat } from "node:fs/promises";
+import {
+  appendFile,
+  writeFile,
+  mkdir,
+  stat,
+  readdir,
+  unlink
+} from "node:fs/promises";
+// 实例锁需要同步原子操作（mkdir 互斥 + 同步等待），与上方异步落盘日志分开引入
+import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import {
   type MenuItem,
   type MenuItemConstructorOptions,
@@ -12,6 +22,8 @@ import {
   BrowserWindow,
   dialog
 } from "electron";
+// 拉单 owner 本机分发 hub（T0-5）
+import { setupPullOwnerHub, shutdownPullOwnerHub } from "./pullOwnerHub";
 // import axios from 'axios';
 // The built directory structure
 //
@@ -42,10 +54,216 @@ if (release().startsWith("6.1")) app.disableHardwareAcceleration();
 // Set application name for Windows 10+ notifications
 if (process.platform === "win32") app.setAppUserModelId(app.getName());
 
-if (!app.requestSingleInstanceLock()) {
+// ==================== 多实例隔离（T0-1）====================
+// 启动参数：
+//   --app-type=<app_type>      当前实例负责的影院系列（缺省 = 默认实例，行为与改造前完全一致）
+//   --user-data-dir=<绝对路径>  可选，覆盖实例根目录（运维用）
+const readInstanceArg = (prefix: string) => {
+  const hit = process.argv.find(arg => arg.startsWith(prefix));
+  return hit ? hit.slice(prefix.length).trim() : "";
+};
+
+const instanceAppType = readInstanceArg("--app-type=");
+const customUserDataRoot = readInstanceArg("--user-data-dir=");
+
+if (instanceAppType) {
+  // 仅允许小写字母/数字/下划线，防止 --app-type=../x 之类的路径穿越
+  if (!/^[a-z0-9_]{1,40}$/.test(instanceAppType)) {
+    console.error(
+      `[实例隔离] 非法 --app-type=${instanceAppType}，仅允许小写字母/数字/下划线`
+    );
+    app.quit();
+    process.exit(1);
+  }
+  // 根目录取默认 userData（此时尚未 setPath，返回默认路径）下的 instances，
+  // 保证与默认实例同根，运维/备份只需看一个目录
+  const instanceRoot =
+    customUserDataRoot || join(app.getPath("userData"), "instances");
+  const instanceUserData = join(instanceRoot, instanceAppType);
+  try {
+    // setPath 对不存在的目录会抛错（官方声明要求先用 fs.mkdirSync 创建）
+    mkdirSync(instanceUserData, { recursive: true });
+  } catch (error) {
+    console.error(`[实例隔离] 创建实例目录失败 ${instanceUserData}`, error);
+    app.quit();
+    process.exit(1);
+  }
+  app.setPath("userData", instanceUserData);
+  // cookie / 缓存默认落在 sessionData，必须显式同步到实例目录，
+  // 否则新实例的 cookie 与缓存会写进默认（生产）目录，破坏隔离
+  app.setPath("sessionData", instanceUserData);
+  console.warn(
+    `[实例隔离] app_type=${instanceAppType} userData=${app.getPath("userData")}`
+  );
+}
+
+// ---------- 设备标识 / 实例标识（T0-4 运行配置维度）----------
+// deviceId 必须是机器级标识：同一台机器的多个 app_type 实例要共用同一个 deviceId，
+// 因此不能落在各实例的 userData（localStorage 按实例隔离）里，统一写 %APPDATA%/electron-pure-admin/device.json。
+const resolveDeviceId = () => {
+  const deviceFile = join(
+    app.getPath("appData"),
+    "electron-pure-admin",
+    "device.json"
+  );
+  try {
+    if (existsSync(deviceFile)) {
+      const saved = String(
+        JSON.parse(readFileSync(deviceFile, "utf8"))?.deviceId || ""
+      ).trim();
+      if (/^[A-Za-z0-9._:-]{1,64}$/.test(saved)) return saved;
+    }
+  } catch (error) {
+    console.warn("[实例隔离] 读取 device.json 失败，将重新生成", error);
+  }
+  const generated = `d-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  try {
+    mkdirSync(dirname(deviceFile), { recursive: true });
+    writeFileSync(
+      deviceFile,
+      JSON.stringify(
+        { deviceId: generated, createdAt: new Date().toISOString() },
+        null,
+        2
+      ),
+      "utf8"
+    );
+  } catch (error) {
+    // 写不进去也不能阻断启动：退化为本进程临时设备号，只影响配置维度，不影响报价/出票
+    console.warn("[实例隔离] 写入 device.json 失败，使用临时设备号", error);
+  }
+  return generated;
+};
+
+const instanceDeviceId = resolveDeviceId();
+// 实例标识 = 设备 + app_type（一个实例只跑一个 app_type），与服务端 run_instance 唯一键对应
+const instanceId = `${instanceDeviceId}-${instanceAppType || "default"}`;
+
+// ---------- 实例锁 ----------
+// 默认实例：沿用 Electron 单例锁，行为与改造前完全一致（老客户端零影响）。
+// 新实例：不依赖 Electron 单例锁——其作用域（是否随 userData 分离）未在官方声明中承诺，
+//         改为实例 userData 内的自管锁：锁目录随 userData 天然按 app_type 隔离。
+// 互斥原语用 mkdir（原子且互斥）；持有者信息写进锁目录内的 owner.json。
+// 不用“创建文件 + 再写内容”：那会留下“文件已存在但内容为空”的窗口，
+// 并发启动者可能把空文件误判为损坏锁而删除接管，导致同 app_type 双实例。
+const INSTANCE_LOCK_DIR = "instance.lock";
+const INSTANCE_LOCK_OWNER = "owner.json";
+// 锁目录已存在但 owner.json 尚未写完时的等待上限与步长
+const LOCK_OWNER_WAIT_MS = 1000;
+const LOCK_OWNER_WAIT_STEP_MS = 100;
+
+/** 进程是否存活（Windows 下对无权限进程 kill(pid, 0) 抛 EPERM，视为存活） */
+const isProcessAlive = (pid: number) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: any) {
+    return error?.code === "EPERM";
+  }
+};
+
+/** 同步等待（仅主进程启动阶段取锁用，避免把启动流程改成异步） */
+const sleepSync = (ms: number) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
+/** 读取锁持有者信息；未写完或已损坏返回 null */
+const readLockOwner = (ownerPath: string) => {
+  try {
+    return JSON.parse(readFileSync(ownerPath, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 获取实例自管锁
+ * @returns true=获得锁；false=同 app_type 已有存活实例或锁异常，本次启动应退出
+ */
+const acquireInstanceLock = (appType: string) => {
+  const userData = app.getPath("userData");
+  const lockDir = join(userData, INSTANCE_LOCK_DIR);
+  const ownerPath = join(lockDir, INSTANCE_LOCK_OWNER);
+  const payload = JSON.stringify({
+    pid: process.pid,
+    appType,
+    startTime: Date.now()
+  });
+
+  // mkdir 不带 recursive：目录已存在即抛 EEXIST，天然互斥
+  const tryCreate = () => {
+    try {
+      mkdirSync(userData, { recursive: true });
+      mkdirSync(lockDir);
+      writeFileSync(ownerPath, payload);
+      return true;
+    } catch (error: any) {
+      if (error?.code !== "EEXIST") {
+        // fail-closed：拿不到锁就不放行，避免同 app_type 出现双实例
+        console.error(`[实例隔离] 创建实例锁失败 ${lockDir}`, error);
+      }
+      return false;
+    }
+  };
+
+  if (tryCreate()) return true;
+
+  // 锁目录已存在：可能是持有者尚未写完 owner.json，限时等待后再判定
+  const deadline = Date.now() + LOCK_OWNER_WAIT_MS;
+  let owner = readLockOwner(ownerPath);
+  while (!owner && Date.now() < deadline) {
+    sleepSync(LOCK_OWNER_WAIT_STEP_MS);
+    owner = readLockOwner(ownerPath);
+  }
+
+  if (owner && isProcessAlive(Number(owner?.pid))) {
+    console.warn(
+      `[实例隔离] app_type=${appType} 已有实例在运行 pid=${owner?.pid}，本次启动退出`
+    );
+    return false;
+  }
+
+  console.warn(
+    owner
+      ? `[实例隔离] 清理陈旧实例锁 pid=${owner?.pid}`
+      : "[实例隔离] 实例锁缺少持有者信息（等待超时），按陈旧锁处理"
+  );
+  try {
+    rmSync(lockDir, { recursive: true, force: true });
+  } catch {
+    /* 已被其他进程清理 */
+  }
+  return tryCreate();
+};
+
+/** 退出时释放自己持有的实例锁（仅清理 pid 属于自己的锁） */
+const releaseInstanceLock = () => {
+  if (!instanceAppType) return;
+  try {
+    const lockDir = join(app.getPath("userData"), INSTANCE_LOCK_DIR);
+    const owner = JSON.parse(readFileSync(join(lockDir, INSTANCE_LOCK_OWNER), "utf8"));
+    if (Number(owner?.pid) === process.pid) {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+  } catch {
+    /* 无锁或已被清理 */
+  }
+};
+
+if (!instanceAppType) {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    process.exit(0);
+  }
+} else if (!acquireInstanceLock(instanceAppType)) {
   app.quit();
   process.exit(0);
 }
+
+app.on("will-quit", releaseInstanceLock);
+// 退出时释放拉单 owner 锁并关闭回环 HTTP 服务，避免锁残留导致其它实例无法接管
+app.on("will-quit", shutdownPullOwnerHub);
 
 // Remove electron security warnings
 // This warning only shows in development mode
@@ -104,7 +322,9 @@ async function createWindow() {
     height: 768,
     minWidth: 1024,
     minHeight: 768,
-    title: "Main window",
+    title: instanceAppType
+      ? `electron-pure-admin [${instanceAppType}]`
+      : "Main window",
     icon: join(process.env.PUBLIC, "favicon.ico"),
     webPreferences: {
       preload,
@@ -114,7 +334,13 @@ async function createWindow() {
       nodeIntegration: true,
       contextIsolation: false,
       // 报价队列依赖 2s 定时器；最小化/后台时禁用 Chromium 定时器节流，避免被压到 60s（2026-10-20）
-      backgroundThrottling: false
+      backgroundThrottling: false,
+      // 把实例标识传给渲染进程（preload 从 argv 读取后挂到 window.instanceInfo）
+      additionalArguments: [
+        `--app-type=${instanceAppType}`,
+        `--device-id=${instanceDeviceId}`,
+        `--instance-id=${instanceId}`
+      ]
     }
   });
 
@@ -296,6 +522,8 @@ ipcMain.handle("crash-test", async event => {
 
 app.whenReady().then(() => {
   createWindow();
+  // 拉单 owner hub：仅注册 IPC，owner 身份在渲染层首次 resolve 时才抢占（T0-5）
+  setupPullOwnerHub(instanceId);
   // 开启定期过期检查
   // startExpirationCheck();
   // V3 L3：本地 trace 回收——启动即清一次 + 每日定时（24h 轮询）
@@ -389,7 +617,12 @@ ipcMain.handle("open-win", (_, arg) => {
     webPreferences: {
       preload,
       nodeIntegration: true,
-      contextIsolation: false
+      contextIsolation: false,
+      additionalArguments: [
+        `--app-type=${instanceAppType}`,
+        `--device-id=${instanceDeviceId}`,
+        `--instance-id=${instanceId}`
+      ]
     }
   });
 

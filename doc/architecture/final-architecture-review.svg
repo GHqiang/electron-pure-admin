@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1320" viewBox="0 0 1700 1320">
+  <defs>
+    <style>
+      text { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif; fill: #172033; }
+      .title { font-size: 30px; font-weight: 700; }
+      .subtitle { font-size: 15px; fill: #475569; }
+      .section { font-size: 18px; font-weight: 700; fill: #0f3d6e; }
+      .box-title { font-size: 17px; font-weight: 700; }
+      .box-text { font-size: 14px; fill: #334155; }
+      .small { font-size: 12.5px; fill: #475569; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; rx: 16; }
+      .lane { fill: #eff6ff; stroke: #93c5fd; stroke-width: 1.5; rx: 12; }
+      .lane-green { fill: #f0fdf4; stroke: #86efac; stroke-width: 1.5; rx: 12; }
+      .lane-orange { fill: #fff7ed; stroke: #fdba74; stroke-width: 1.5; rx: 12; }
+      .box { fill: #ffffff; stroke: #64748b; stroke-width: 1.3; rx: 9; }
+      .box-blue { fill: #ffffff; stroke: #3b82f6; stroke-width: 1.5; rx: 9; }
+      .box-green { fill: #ffffff; stroke: #16a34a; stroke-width: 1.5; rx: 9; }
+      .box-orange { fill: #ffffff; stroke: #ea580c; stroke-width: 1.5; rx: 9; }
+      .box-purple { fill: #ffffff; stroke: #7c3aed; stroke-width: 1.5; rx: 9; }
+      .arrow { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }
+      .arrow-up { fill: none; stroke: #2563eb; stroke-width: 2; marker-end: url(#arrowBlue); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1700" height="1320" fill="#f8fafc"/>
+  <text x="40" y="46" class="title">最终目标架构：双 Windows 客户端 / 按 app_name 串行（并发=1）/ 本地缓存</text>
+  <text x="40" y="76" class="subtitle">每台设备按 app_type 分工与拉单；同一 app_name 下所有平台队列串行；不同 app_name 可独立并发；不做跨机器分发、不做服务端集中执行</text>
+
+  <!-- Device A -->
+  <rect x="30" y="105" width="805" height="690" class="panel"/>
+  <text x="55" y="139" class="section">Windows 客户端设备 A（示例：设备 9）</text>
+  <text x="55" y="160" class="small">active_app_types: 例如 wanda_applet、ume_h5</text>
+
+  <rect x="55" y="176" width="755" height="88" class="lane"/>
+  <text x="75" y="202" class="box-title">平台配置（本设备独立配置）</text>
+  <text x="75" y="224" class="box-text">pullAccounts：默认 1 个主号拉单；省平台可配置 1 或 2 个拉单账号，并记录 source_account</text>
+  <text x="75" y="246" class="box-text">quoteAccounts：默认全部账号都报；省平台可配置只报 1 个账号；拉单账号 ≠ 报价账号</text>
+
+  <path d="M 432 264 L 432 286" class="arrow"/>
+  <rect x="55" y="288" width="755" height="48" class="box-blue"/>
+  <text x="75" y="309" class="box-title">每个平台由配置账号拉单 → 按本机 active_app_types 过滤订单</text>
+  <text x="75" y="328" class="small">各自机器各自拉单；不跨机器分发；默认不建拉单去重；订单记录来源/平台/订单号</text>
+
+  <path d="M 432 336 L 432 356" class="arrow"/>
+  <rect x="55" y="358" width="755" height="330" class="lane-green"/>
+  <text x="75" y="384" class="section">app_type 进程（一个软件实例只跑一个 app_type）</text>
+  <text x="75" y="405" class="small">同一 app_type 下可以有多个 app_name；每个 app_name 一把独立串行通道</text>
+
+  <rect x="75" y="420" width="715" height="110" class="box-green"/>
+  <text x="95" y="446" class="box-title">app_name = 影院 A ｜ 应用级串行通道，并发 = 1</text>
+  <text x="95" y="470" class="box-text">规则匹配 → 选择登录（默认全平台可用，可配置） → 查会员价（本地缓存/实时）</text>
+  <text x="95" y="492" class="box-text">→ 锁座 → 提交 → 出票 → 出票成功先清缓存/更新额度，再释放通道</text>
+  <text x="95" y="514" class="small">同一 app_name 下所有平台队列共享该通道；覆盖报价、锁座、提交、出票全流程</text>
+
+  <rect x="75" y="545" width="715" height="110" class="box-green"/>
+  <text x="95" y="571" class="box-title">app_name = 影院 B ｜ 独立应用级串行通道，并发 = 1</text>
+  <text x="95" y="595" class="box-text">规则匹配 → 选择登录 → 查会员价（本地缓存/实时） → 锁座 → 提交 → 出票</text>
+  <text x="95" y="617" class="box-text">不同 app_name 之间不共享通道，可各自并发；不要按 app_type 系列统一串行</text>
+  <text x="95" y="639" class="small">禁止使用 app_type 系列级并发上限合并 app_name；每个 app_name 独立计并发</text>
+
+  <text x="75" y="676" class="small">出票成功清缓存必须在释放该 app_name 的通道前完成，避免同一 app_name 下一笔报价读旧缓存</text>
+
+  <path d="M 432 688 L 432 712" class="arrow"/>
+  <rect x="55" y="714" width="755" height="62" class="box-purple"/>
+  <text x="75" y="739" class="box-title">本进程本地缓存（不跨设备、不建共享缓存表）</text>
+  <text x="75" y="760" class="small">L0 movieInfo / L1 real_member_price；L1 拟 300s、L0 建议维持 90s；按 app_name 出票成功后本地失效</text>
+
+  <!-- Device B -->
+  <rect x="865" y="105" width="805" height="690" class="panel"/>
+  <text x="890" y="139" class="section">Windows 客户端设备 B（示例：设备 10）</text>
+  <text x="890" y="160" class="small">active_app_types: 例如 fenghuang_applet、chenxing_applet、sfc_applet</text>
+
+  <rect x="890" y="176" width="755" height="88" class="lane"/>
+  <text x="910" y="202" class="box-title">平台配置（本设备独立配置）</text>
+  <text x="910" y="224" class="box-text">pullAccounts：默认 1 个主号拉单；省平台可配置 1 或 2 个拉单账号，并记录 source_account</text>
+  <text x="910" y="246" class="box-text">quoteAccounts：默认全部账号都报；省平台可配置只报 1 个账号；拉单账号 ≠ 报价账号</text>
+
+  <path d="M 1267 264 L 1267 286" class="arrow"/>
+  <rect x="890" y="288" width="755" height="48" class="box-blue"/>
+  <text x="910" y="309" class="box-title">每个平台由配置账号拉单 → 按本机 active_app_types 过滤订单</text>
+  <text x="910" y="328" class="small">各自机器各自拉单；不跨机器分发；默认不建拉单去重；订单记录来源/平台/订单号</text>
+
+  <path d="M 1267 336 L 1267 356" class="arrow"/>
+  <rect x="890" y="358" width="755" height="330" class="lane-green"/>
+  <text x="910" y="384" class="section">app_type 进程（一个软件实例只跑一个 app_type）</text>
+  <text x="910" y="405" class="small">同一 app_type 下多个 app_name 各有独立串行通道；可并发</text>
+
+  <rect x="910" y="420" width="715" height="110" class="box-green"/>
+  <text x="930" y="446" class="box-title">app_name = 影院 C ｜ 应用级串行通道，并发 = 1</text>
+  <text x="930" y="470" class="box-text">规则匹配 → 选择登录（默认全平台可用，可配置） → 查会员价（本地缓存/实时）</text>
+  <text x="930" y="492" class="box-text">→ 锁座 → 提交 → 出票 → 出票成功先清缓存/更新额度，再释放通道</text>
+  <text x="930" y="514" class="small">同一 app_name 下所有平台队列共享该通道；覆盖报价、锁座、提交、出票全流程</text>
+
+  <rect x="910" y="545" width="715" height="110" class="box-green"/>
+  <text x="930" y="571" class="box-title">app_name = 影院 D ｜ 独立应用级串行通道，并发 = 1</text>
+  <text x="930" y="595" class="box-text">规则匹配 → 选择登录 → 查会员价（本地缓存/实时） → 锁座 → 提交 → 出票</text>
+  <text x="930" y="617" class="box-text">不同 app_name 之间不共享通道，可各自并发；不要按 app_type 系列统一串行</text>
+  <text x="930" y="639" class="small">禁止使用 app_type 系列级并发上限合并 app_name；每个 app_name 独立计并发</text>
+
+  <text x="910" y="676" class="small">出票成功清缓存必须在释放该 app_name 的通道前完成，避免同一 app_name 下一笔报价读旧缓存</text>
+
+  <path d="M 1267 688 L 1267 712" class="arrow"/>
+  <rect x="890" y="714" width="755" height="62" class="box-purple"/>
+  <text x="910" y="739" class="box-title">本进程本地缓存（不跨设备、不建共享缓存表）</text>
+  <text x="910" y="760" class="small">L0 movieInfo / L1 real_member_price；L1 拟 300s、L0 建议维持 90s；按 app_name 出票成功后本地失效</text>
+
+  <!-- Backend light -->
+  <rect x="30" y="816" width="1640" height="132" class="panel"/>
+  <text x="55" y="846" class="section">轻量后端（保持现有定位，不做集中化执行）</text>
+  <text x="55" y="874" class="box-text">现有账号/配置/字典/规则数据接口；指标上报与告警；可选平台拉单账号/登录平台归属配置与设备心跳</text>
+  <text x="55" y="899" class="box-text">不承担：中央报价/出票 worker、共享会员价缓存表、后端登录资源租约池、跨机器订单分发、集中登录 session 管理</text>
+  <text x="55" y="925" class="small">服务端当前配置约 2C8G；本方案把执行留在客户端，服务端压力不因报价/出票集中而上升；仍建议观测现有接口/指标写入压力</text>
+
+  <!-- Operation boundary / failover -->
+  <rect x="30" y="964" width="1640" height="198" class="lane-orange"/>
+  <text x="55" y="996" class="section">运行边界、故障接管与暂缓事项</text>
+  <text x="55" y="1024" class="box-text">正常状态：设备 A 与设备 B 的 active_app_types 互斥；每个 app_type 只在一台设备的一个进程中活跃；同一 app_name 不可跨机同时活跃。</text>
+  <text x="55" y="1049" class="box-text">故障接管（后续优化）：一台故障时另一台可以接管全量 app_types；必须先停旧机/确认失联，防双活；备机本地缓存为空会先实时取价，安全。</text>
+  <text x="55" y="1074" class="box-text">省平台：账号权限（如限时单）可能随时间变化，按平台配置拉单账号；可选双拉单账号时记录 source_account；本期不做拉单去重。</text>
+  <text x="55" y="1099" class="box-text">名额型优惠（会员卡限票数）：当前假设同机同进程、无外部消耗；出票成功清缓存需在释放 app_name gate 前完成；仍建议不缓存最终名额价或只缓存基础价。</text>
+  <text x="55" y="1124" class="box-text">暂缓/不做：平台账号级跨机限流/锁（观察 429/风控）；负缓存/超限失败缓存；全系列出票实时核对仍需补齐（当前仅金逸）。</text>
+  <text x="55" y="1148" class="small">灰度：offerAppGateMode=off/observe/on；先按 app_name 逐项 observe→on，再按 app_name/系列灰度开启 memberPriceCacheMode=on；不要按 app_type 系列合并并发。</text>
+
+  <!-- Footer rule -->
+  <rect x="30" y="1180" width="1640" height="105" class="lane-green"/>
+  <text x="55" y="1209" class="section">本架构必须遵守的 5 条硬约束</text>
+  <text x="55" y="1234" class="box-text">① 并发粒度 = app_name；每个 app_name 并发=1；同一 app_name 的所有平台队列、报价、锁座、提交、出票共享同一 gate。</text>
+  <text x="55" y="1256" class="box-text">② 同一 app_type 下不同 app_name 独立并发，禁止用 app_type 系列级并发/串行；③ 出票成功清缓存先于释放 gate。</text>
+  <text x="55" y="1277" class="box-text">④ 每台设备各平台按配置主号拉单；报价账号可配置；不做拉单去重/跨机分发；⑤ 登录默认全平台可用，可按平台配置。</text>
+</svg>

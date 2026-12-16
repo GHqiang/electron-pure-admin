@@ -413,19 +413,22 @@ export const PLATFORM_CONFIGS = {
           ]
         })
       }),
-      transferParams: (order, reason) => ({
+      transferParams: (order, reason, ctx) => ({
         orderUUID: order.id,
-        operatorId: window.localStorage.getItem("shoutuPlatUserUUID") || "",
-        userUUID: window.localStorage.getItem("shoutuPlatUserUUID") || "",
+        operatorId:
+          ctx?.userUUID || window.localStorage.getItem("shoutuPlatUserUUID") || "",
+        userUUID:
+          ctx?.userUUID || window.localStorage.getItem("shoutuPlatUserUUID") || "",
         clientType: 2,
         // 与旧版 platManage.orderTransferByPlat 一致：硬编码空字符串，不使用传入 reason
         reason: ""
       }),
       // 与旧版 useShoutuOffer 一致：接口字段为 orderUUID(order.id)、userUUID、price
       // offerRule/order 仅供适配器做秒单条件判断，submitOffer 内会剔除后再调用接口
-      offerParams: ({ order, price, offerRule }) => ({
+      offerParams: ({ order, price, offerRule }, ctx) => ({
         orderUUID: order.id,
-        userUUID: window.localStorage?.getItem("shoutuPlatUserUUID") || "",
+        userUUID:
+          ctx?.userUUID || window.localStorage?.getItem("shoutuPlatUserUUID") || "",
         price,
         offerRule,
         order
@@ -593,35 +596,39 @@ export const PLATFORM_CONFIGS = {
     params: {
       orderIdKey: "id",
       orderNumberKey: "order_number",
-      unlockParams: order => ({
+      unlockParams: (order, ctx) => ({
         orderCode: order.order_number,
-        supplierCode: order.supplierCode
+        supplierCode: ctx?.supplierCode || ctx?.token || order.supplierCode
       }),
       // 注意：submitParams 字段本身是对的，但 ShengAdapter 覆盖了
       // _buildSubmitTicketParams 钩子——提交前需要先等待"接单→发货"最小间隔，
       // 这个异步等待逻辑无法用同步函数表达，这里仅作保留参考
-      submitParams: (order, qrcode) => ({
+      submitParams: (order, qrcode, ctx) => ({
         orderCode: order.order_number,
-        supplierCode: order.supplierCode,
+        supplierCode: ctx?.supplierCode || ctx?.token || order.supplierCode,
         deliverInfos: JSON.stringify([{ code: qrcode }]),
         success: true
       }),
       // 与旧版 platManage.orderTransferByPlat 一致：reason 硬编码"价格过低无法出票"
       // （不使用传入 reason），并附带随机的 cancelReason（r1/r2/r3，三者等权随机）
-      transferParams: (order, reason) => {
+      transferParams: (order, reason, ctx) => {
         const reasons = ["r1", "r2", "r3"];
         const randomIndex = Math.floor(Math.random() * reasons.length);
         return {
           orderCode: order.order_number,
-          supplierCode: order.supplierCode,
+          supplierCode: ctx?.supplierCode || ctx?.token || order.supplierCode,
           reason: "价格过低无法出票",
           // r1.价格报错,错误(自动和手动) r2.不支持用券 r3.其他问题
           cancelReason: reasons[randomIndex]
         };
       },
       // 与旧版 useShengOffer 一致：接口 /supplier/setGrabPrice 需要 supplierCode、orderCode、seatInfo
-      offerParams: ({ order, price }) => ({
-        supplierCode: window.localStorage.getItem("shengPlatToken") || "",
+      offerParams: ({ order, price }, ctx) => ({
+        supplierCode:
+          ctx?.supplierCode ||
+          ctx?.token ||
+          window.localStorage.getItem("shengPlatToken") ||
+          "",
         orderCode: order.order_number,
         seatInfo: JSON.stringify(
           (order.seats || []).map(seat => ({

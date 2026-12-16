@@ -33,6 +33,43 @@ const deleteDictRecord = params =>
 const batchDeleteDictRecord = params =>
   axios.post("/svpi/dictRecord/batchdelete", params);
 
+// —— 运行配置中心（T0-2 服务端 / T0-3 配置页 / T0-4 客户端加载）——
+// 拉取/回执类接口一律 silent：配置服务异常不得弹窗打断正在跑的报价/出票
+const queryRunConfigSchema = params =>
+  axios.get("/svpi/runConfig/schema", { params });
+const queryRunConfigList = params =>
+  axios.get("/svpi/runConfig/query", { params });
+const queryRunConfigLogs = params =>
+  axios.get("/svpi/runConfig/logs", { params });
+const queryRunConfigInstances = params =>
+  axios.get("/svpi/runConfig/instances", { params });
+const saveRunConfigDraft = params =>
+  axios.post("/svpi/runConfig/saveDraft", params);
+const discardRunConfigDraft = params =>
+  axios.post("/svpi/runConfig/discardDraft", params);
+const publishRunConfig = params => axios.post("/svpi/runConfig/publish", params);
+const rollbackRunConfig = params =>
+  axios.post("/svpi/runConfig/rollback", params);
+const pullRunConfig = params =>
+  axios.get("/svpi/runConfig/pull", { params, timeout: 8000, silent: true });
+const ackRunConfig = params =>
+  axios.post("/svpi/runConfig/ack", params, { silent: true });
+const clearMemberPriceCacheByCommand = params =>
+  axios.post("/svpi/runConfig/command/clearCache", params);
+const queryRunCommands = params =>
+  axios.get("/svpi/runConfig/command/query", { params });
+const cancelRunCommand = params =>
+  axios.post("/svpi/runConfig/command/cancel", params);
+const ackRunCommand = params =>
+  axios.post("/svpi/runConfig/command/ack", params, { silent: true });
+// T0-6：按 user_id 读取平台账号凭据包（新接口，仅新客户端调用）
+const getPlatformAccounts = params =>
+  axios.get("/svpi/runConfig/platformAccounts", {
+    params,
+    timeout: 8000,
+    silent: true
+  });
+
 // 查询名称映射表
 const queryNameMatchList = params => axios.get("/svpi/nameMatch", { params });
 
@@ -362,6 +399,21 @@ const svApi = {
   updateDictRecord, // 修改字典
   deleteDictRecord, // 删除字典（逻辑删除）
   batchDeleteDictRecord, // 批量删除字典（逻辑删除）
+  queryRunConfigSchema, // 运行配置白名单
+  queryRunConfigList, // 运行配置列表
+  queryRunConfigLogs, // 运行配置审计/版本历史
+  queryRunConfigInstances, // 各实例生效状态
+  saveRunConfigDraft, // 保存草稿
+  discardRunConfigDraft, // 丢弃草稿
+  publishRunConfig, // 发布
+  rollbackRunConfig, // 回滚
+  pullRunConfig, // 客户端增量拉取（兼心跳）
+  ackRunConfig, // 配置生效回执
+  getPlatformAccounts, // 平台双账号凭据包（T0-6）
+  clearMemberPriceCacheByCommand, // 下发一键清缓存指令
+  queryRunCommands, // 指令列表与回执
+  cancelRunCommand, // 撤销指令
+  ackRunCommand, // 指令执行回执
   login,
   logout,
   updateUser,

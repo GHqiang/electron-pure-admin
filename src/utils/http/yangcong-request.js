@@ -9,6 +9,10 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { platTokens } from "@/store/platTokens";
+import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
 const tokens = platTokens();
 // 创建axios实例
 const instance = axios.create({
@@ -16,6 +20,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 25 * 1000
 });
+bindPlatformRequestInstance(instance, "yangcong");
 
 const NODE_ENV = process.env.NODE_ENV;
 const IS_DEV = NODE_ENV === "development";
@@ -26,7 +31,14 @@ instance.interceptors.request.use(
     if (config.url.indexOf("/prod-api/") !== -1) {
       // 猎人平台接口添加token
       // console.log("tokens.lierenToken", tokens.lierenToken);
-      const token = tokens.yangcongToken || "";
+      const accountId = config.__platformAccount;
+      const creds = accountId
+        ? getPlatformRequestCredentials("yangcong", config)
+        : null;
+      if (accountId && !creds?.token) {
+        return Promise.reject(new Error(`洋葱平台账号 ${accountId} 凭据缺失`));
+      }
+      const token = (creds ? creds.token : tokens.yangcongToken) || "";
       if (token) {
         config.headers.Token = `${token}`;
       }

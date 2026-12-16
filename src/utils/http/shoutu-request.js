@@ -9,6 +9,10 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { platTokens } from "@/store/platTokens";
+import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
 const tokens = platTokens();
 // 创建axios实例
 const instance = axios.create({
@@ -16,6 +20,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 25 * 1000
 });
+bindPlatformRequestInstance(instance, "shoutu");
 
 const NODE_ENV = process.env.NODE_ENV;
 const IS_DEV = NODE_ENV === "development";
@@ -25,8 +30,17 @@ instance.interceptors.request.use(
   config => {
     config.headers["Content-Type"] = "application/x-www-form-urlencoded";
     // 猎人平台接口添加token
-    const token = tokens.shoutuToken || "";
-    const subToken = localStorage.getItem("shoutuPlatSubToken");
+    const accountId = config.__platformAccount;
+    const creds = accountId
+      ? getPlatformRequestCredentials("shoutu", config)
+      : null;
+    if (accountId && !creds?.token) {
+      return Promise.reject(new Error(`守兔平台账号 ${accountId} 凭据缺失`));
+    }
+    const token = (creds ? creds.token : tokens.shoutuToken) || "";
+    const subToken = creds
+      ? creds.subToken || ""
+      : localStorage.getItem("shoutuPlatSubToken");
     // console.log("tokens.shoutuToken", token, subToken);
 
     if (token) {

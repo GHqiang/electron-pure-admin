@@ -24,6 +24,7 @@
 // - 完整卡列表/卡折扣/手续费/券/最终报价不进入缓存
 // - 仅本设备渲染进程内存缓存，不跨设备共享；不写本地磁盘
 import svApi from "@/api/sv-api";
+import md5 from "@/utils/md5";
 import { enqueueMemberPriceVerifyMetric } from "@/common/core/memberPriceMetrics";
 
 const CACHE_MODES = ["off", "observe", "shadow", "on"];
@@ -433,18 +434,26 @@ function cloneValue(value) {
   }
 }
 
+function hashCacheKey(key) {
+  try {
+    return key ? md5.hex_md5(String(key)) : "";
+  } catch (error) {
+    return "";
+  }
+}
+
 function readCache(cache, key, ttlMs, statsPrefix) {
   const entry = cache.get(key);
-  if (!entry) return { found: false, value: undefined };
+  if (!entry) return { found: false, value: undefined, reason: "missing" };
   if (Date.now() - entry.createdAt > ttlMs) {
     cache.delete(key);
     _stats[`${statsPrefix}Expired`]++;
-    return { found: false, value: undefined };
+    return { found: false, value: undefined, reason: "expired" };
   }
   // 简单 LRU：命中后移到末尾
   cache.delete(key);
   cache.set(key, entry);
-  return { found: true, value: entry.value };
+  return { found: true, value: entry.value, reason: "hit" };
 }
 
 function writeCache(cache, key, entry, maxSize, statsPrefix) {
@@ -502,7 +511,11 @@ export async function getOrFetchMemberPrice(input = {}) {
 
   if (isMemberPriceCacheBypassed({ pricePolicy })) {
     _stats.bypassedStrategy2++;
-    notifyResult({ source: "bypassed", hit: false });
+    notifyResult({
+      source: "bypassed",
+      hit: false,
+      cacheMissReason: "bypass_strategy2"
+    });
     return loader();
   }
 
@@ -511,7 +524,12 @@ export async function getOrFetchMemberPrice(input = {}) {
     config.mode === "off" ||
     !isMemberPriceCacheAppEnabled(config, appType, appName)
   ) {
-    notifyResult({ source: "live", hit: false, mode: config.mode });
+    notifyResult({
+      source: "live",
+      hit: false,
+      mode: config.mode,
+      cacheMissReason: config.mode === "off" ? "mode_off" : "app_disabled"
+    });
     return loader();
   }
 
@@ -529,10 +547,17 @@ export async function getOrFetchMemberPrice(input = {}) {
     contextVersion: config.contextVersion
   });
   const ttlMs = getMemberPriceCacheTtl(config, appType, "l1");
+  const keyHash = hashCacheKey(key);
 
   if (config.mode === "observe") {
     _stats.observeRequests++;
-    notifyResult({ source: "observe", hit: false, mode: "observe" });
+    notifyResult({
+      source: "observe",
+      hit: false,
+      mode: "observe",
+      cacheMissReason: "mode_observe",
+      keyHash
+    });
     return loader();
   }
 
@@ -582,14 +607,21 @@ export async function getOrFetchMemberPrice(input = {}) {
         result: same ? "same" : "diff",
         context_same: 1,
         cache_invalidated: 0,
-        invalidated_count: 0
+        invalidated_count: 0,
+        verify_method: "l1_shadow"
       });
     }
     notifyResult({
       source: "shadow",
       hit: cached.found,
       same: shadowSame,
-      mode: "shadow"
+      mode: "shadow",
+      cacheMissReason: cached.found
+        ? ""
+        : cached.reason === "expired"
+          ? "l1_expired"
+          : "l1_missing",
+      keyHash
     });
     if (
       isPositivePrice(live) &&
@@ -616,7 +648,13 @@ export async function getOrFetchMemberPrice(input = {}) {
   const cached = readCache(_l1Cache, key, ttlMs, "l1");
   if (cached.found) {
     _stats.l1Hits++;
-    notifyResult({ source: "cache", hit: true, mode: "on" });
+    notifyResult({
+      source: "cache",
+      hit: true,
+      mode: "on",
+      cacheMissReason: "",
+      keyHash
+    });
     return Number(cached.value);
   }
   _stats.l1Misses++;
@@ -624,13 +662,26 @@ export async function getOrFetchMemberPrice(input = {}) {
   const inflight = _l1Inflight.get(key);
   if (inflight) {
     _stats.singleFlightJoined++;
-    notifyResult({ source: "shared", hit: true, mode: "on" });
+    notifyResult({
+      source: "shared",
+      hit: true,
+      mode: "on",
+      cacheMissReason: "single_flight",
+      keyHash
+    });
     return await inflight;
   }
   const pending = Promise.resolve()
     .then(loader)
     .then(live => {
-      notifyResult({ source: "live", hit: false, mode: "on" });
+      notifyResult({
+        source: "live",
+        hit: false,
+        mode: "on",
+        cacheMissReason:
+          cached.reason === "expired" ? "l1_expired" : "l1_missing",
+        keyHash
+      });
       if (
         isPositivePrice(live) &&
         (typeof shouldCache !== "function" || shouldCache(live))
@@ -673,9 +724,9 @@ export async function getOrFetchMovieInfoContext(input = {}) {
     logger,
     onSource
   } = input;
-  const notifySource = source => {
+  const notifySource = (source, meta) => {
     try {
-      if (typeof onSource === "function") onSource(source);
+      if (typeof onSource === "function") onSource(source, meta);
     } catch (error) {
       // 来源回调仅用于调用方感知是否命中缓存，失败不影响取价
     }
@@ -687,7 +738,15 @@ export async function getOrFetchMovieInfoContext(input = {}) {
     !isMemberPriceCacheAppEnabled(config, appType, appName)
   ) {
     const live = await loader();
-    notifySource(config.mode === "observe" ? "observe" : "live");
+    notifySource(config.mode === "observe" ? "observe" : "live", {
+      hit: false,
+      cacheMissReason:
+        config.mode === "observe"
+          ? "mode_observe"
+          : config.mode === "off"
+            ? "mode_off"
+            : "app_disabled"
+    });
     return live;
   }
 
@@ -700,11 +759,13 @@ export async function getOrFetchMovieInfoContext(input = {}) {
     contextVersion: config.contextVersion
   });
   const ttlMs = getMemberPriceCacheTtl(config, appType, "l0");
+  const keyHash = hashCacheKey(key);
 
   if (config.mode === "shadow") {
     const cached = readCache(_l0Cache, key, ttlMs, "l0");
     if (!cached.found) _stats.l0Misses++;
     const live = await loader();
+    let shadowSame = null;
     if (
       cached.found &&
       live &&
@@ -712,8 +773,8 @@ export async function getOrFetchMovieInfoContext(input = {}) {
       !live.filmTypeCheckFail
     ) {
       _stats.shadowChecked++;
-      const same = JSON.stringify(cached.value) === JSON.stringify(live);
-      if (same) {
+      shadowSame = JSON.stringify(cached.value) === JSON.stringify(live);
+      if (shadowSame) {
         _stats.l0ShadowSame++;
         safeLog(logger, "infoSave", "会员价上下文缓存影子一致", {
           app_type: appType,
@@ -742,7 +803,16 @@ export async function getOrFetchMovieInfoContext(input = {}) {
         "l0"
       );
     }
-    notifySource("shadow-live");
+    notifySource("shadow-live", {
+      hit: cached.found,
+      same: shadowSame,
+      cacheMissReason: cached.found
+        ? ""
+        : cached.reason === "expired"
+          ? "l0_expired"
+          : "l0_missing",
+      keyHash
+    });
     return live;
   }
 
@@ -750,7 +820,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
   const cached = readCache(_l0Cache, key, ttlMs, "l0");
   if (cached.found) {
     _stats.l0Hits++;
-    notifySource("cache");
+    notifySource("cache", { hit: true, cacheMissReason: "", keyHash });
     return cloneValue(cached.value);
   }
   _stats.l0Misses++;
@@ -759,7 +829,11 @@ export async function getOrFetchMovieInfoContext(input = {}) {
   if (inflight) {
     _stats.singleFlightJoined++;
     const shared = await inflight;
-    notifySource("cache");
+    notifySource("cache", {
+      hit: true,
+      cacheMissReason: "single_flight",
+      keyHash
+    });
     return cloneValue(shared);
   }
   const pending = Promise.resolve()
@@ -787,7 +861,12 @@ export async function getOrFetchMovieInfoContext(input = {}) {
     });
   _l0Inflight.set(key, pending);
   const live = await pending;
-  notifySource("live");
+  notifySource("live", {
+    hit: false,
+    cacheMissReason:
+      cached.reason === "expired" ? "l0_expired" : "l0_missing",
+    keyHash
+  });
   return cloneValue(live);
 }
 
@@ -843,11 +922,15 @@ export function verifyMemberPriceAtTicket({
   actualTotalPrice,
   ticketNum,
   logger,
+  verifyMethod,
   context = {}
 } = {}) {
   const quoted = Number(quotedBasePrice);
   const total = Number(actualTotalPrice);
   const num = Number(ticketNum);
+  const method =
+    String(verifyMethod || context?.verify_method || "total_fallback").trim() ||
+    "total_fallback";
   if (!Number.isFinite(quoted) || quoted <= 0) {
     return { checked: false, reason: "no_quoted_member_price" };
   }
@@ -878,7 +961,8 @@ export function verifyMemberPriceAtTicket({
       result: "skipped",
       context_same: 1,
       cache_invalidated: 0,
-      invalidated_count: 0
+      invalidated_count: 0,
+      verify_method: method
     });
     return { checked: false, reason: "no_actual_price" };
   }
@@ -908,7 +992,8 @@ export function verifyMemberPriceAtTicket({
       result: "same",
       context_same: 1,
       cache_invalidated: 0,
-      invalidated_count: 0
+      invalidated_count: 0,
+      verify_method: method
     });
     return { checked: true, same: true, invalidated: 0 };
   }
@@ -931,7 +1016,8 @@ export function verifyMemberPriceAtTicket({
     invalidated_count:
       typeof invalidated === "object"
         ? (invalidated?.removedL1 || 0) + (invalidated?.removedL0 || 0)
-        : Number(invalidated) || 0
+        : Number(invalidated) || 0,
+    verify_method: method
   });
   safeLog(logger, "warnSave", "会员价缓存因出票价格不一致立即失效", {
     ...logInfo,

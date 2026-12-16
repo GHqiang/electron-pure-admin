@@ -22,7 +22,18 @@ import { appUserInfo } from "@/store/appUserInfo";
 import { platTokens } from "@/store/platTokens.js";
 import { dictTable } from "@/store/dictTable";
 import { extractThirdPartyIds } from "./extractThirdPartyIds.js";
-import { isUnknownWalletRecordColumnError } from "@/common/dbColumnFallback.js";
+import {
+  isUnknownPlatformAccountColumnError,
+  isUnknownWalletRecordColumnError
+} from "@/common/dbColumnFallback.js";
+import {
+  createAccountView,
+  ensurePlatformAccounts,
+  getAccountParamContext,
+  getCurrentPlatformAccountId,
+  getQuoteAccounts,
+  recordQuoteOutcome
+} from "./platformAccounts/index.js";
 import { getPlatFeeRate } from "@/common/autoTicket/buyTicket/common/offerHelper";
 import {
   startFetchAlarmMonitor,
@@ -34,7 +45,14 @@ import {
   getOfferAppGateLimit,
   resolveOfferAppGateConfig
 } from "./offerAppGate.js";
+import { resolveGateStatsContext } from "./gateCapacityConfig.js";
 import { checkFilmBlocked } from "@/utils/blockedFilm.js";
+// T0-5 拉单 owner 本机分发（off 模式无任何副作用）
+import {
+  flushPullDispatchAck,
+  registerPullOwnerPlatform,
+  wrapAdapterListMethods
+} from "./pullOwner/index.js";
 const dictStore = dictTable();
 const tokens = platTokens();
 
@@ -87,11 +105,8 @@ export default class BaseOfferQueue {
     /** 平台已报价缓存：避免对已由平台自动报价的订单重复走查询链
      *  refreshPromise: Promise 锁，防止缓存过期时多个并发 orderHandle 同时发起 queryOfferRecord 请求（缓存击穿）
      */
-    this._platformQuotedCache = {
-      data: [],
-      fetchedAt: 0,
-      refreshPromise: null
-    };
+    // T0-6：按 accountId 分桶，避免 A 账号已报价导致 B 账号被跳过
+    this._platformQuotedCache = new Map();
     /** 拉单防重入标志：防止 fetchOrders 并发执行 */
     this.isFetching = false;
     /** 拉单定时器引用，stop 时清理 */
@@ -168,6 +183,14 @@ export default class BaseOfferQueue {
 
     // 同角色登录列表：启动时异步刷新一次（不阻塞拉单），供 C1/17 判断
     this._ensureLoginInfoList();
+
+    // T0-5 拉单 owner：登记平台并幂等包装适配器列表方法（模式 off 时行为不变）
+    registerPullOwnerPlatform(this.platName);
+    wrapAdapterListMethods(this.platformAdapter, this.platName);
+    // T0-6：异步预热该平台账号凭据（不阻塞拉单启动；拉单包装层每轮仍会 await 确保已加载）
+    ensurePlatformAccounts(this.platName).catch(error => {
+      console.warn(`[平台账号] ${this.platName} 凭据预加载异常`, error);
+    });
 
     // 拉单独立定时触发，不阻塞调度器
     this._startFetchLoop();
@@ -318,6 +341,8 @@ export default class BaseOfferQueue {
               this.isFetching = false;
               this._fetchStartedAt = 0;
             }
+            // T0-5：本轮从本机分发取到的订单批量 ACK（未 ACK 由 hub 租约到期重放）
+            flushPullDispatchAck(this.platName);
           });
       } else if (this._fetchStartedAt > 0) {
         // isFetching 仍为 true：检测是否超时需要强制复位
@@ -594,6 +619,7 @@ export default class BaseOfferQueue {
         order?.app_type_code || GET_APP_INFO(appName)?.app_type_code || "";
       const limit = getOfferAppGateLimit(config, appName, appType);
       const offerEndTime = Number(order?.offer_end_time);
+      const gateStats = await resolveGateStatsContext({ appName, appType });
       const priority =
         Number.isFinite(offerEndTime) && order?.offer_end_time
           ? offerEndTime
@@ -601,7 +627,12 @@ export default class BaseOfferQueue {
       return await acquireOfferAppGateSlot(appName, {
         mode: config.mode,
         limit,
-        priority
+        priority,
+        kind: "offer",
+        appType,
+        deadlineAt: Number.isFinite(offerEndTime) ? offerEndTime : null,
+        deviceId: gateStats.deviceId,
+        statsEnabled: gateStats.enabled
       });
     } catch (error) {
       console.warn("获取应用级报价执行通道异常，放行", error);
@@ -1089,6 +1120,35 @@ export default class BaseOfferQueue {
    * @returns {Promise<Object>} 处理结果
    */
   async orderHandle(order) {
+    const accounts = getQuoteAccounts(this.platName);
+    const list = accounts.length
+      ? accounts
+      : [getCurrentPlatformAccountId()].filter(Boolean);
+    if (!list.length) {
+      return this._orderHandleForAccount({ ...order });
+    }
+    const results = [];
+    for (const accountId of list) {
+      const orderForAccount = { ...order, platform_account: accountId };
+      const result = await this._orderHandleForAccount(orderForAccount);
+      recordQuoteOutcome({
+        plat: this.platName,
+        orderNumber: order.order_number,
+        appName: order.app_name || order.appName || "",
+        accountId,
+        ok: !!result?.res
+      });
+      results.push(result);
+    }
+    return results.find(item => item?.res) || results[results.length - 1];
+  }
+
+  /**
+   * 单账号报价处理主体（T0-6 从 orderHandle 拆出；保留原有 gate/超时/记录/清理顺序）
+   * @param {Object} order - 已带 platform_account 的订单副本
+   * @returns {Promise<Object>} 处理结果
+   */
+  async _orderHandleForAccount(order) {
     const logger = new Logger({ logType: 1 });
     let gateLease = null;
     try {
@@ -1214,6 +1274,10 @@ export default class BaseOfferQueue {
           const priceDeadlineAt = offerDeadlineAt - submitReserveMs;
           const timeoutFlag = { value: false };
           let timeoutTimer = null;
+          const gateMode =
+            gateLease?.mode ||
+            resolveOfferAppGateConfig(dictStore.dictInfo || {}).mode ||
+            "off";
           offerResult = await Promise.race([
             this.singleOffer({
               order,
@@ -1222,7 +1286,11 @@ export default class BaseOfferQueue {
               timeoutFlag,
               deadlineAt: offerDeadlineAt,
               priceDeadlineAt,
-              timeoutGuardEnabled
+              timeoutGuardEnabled,
+              queueWaitMs,
+              gateWaitMs: gateLease ? gateLease.waitedMs : null,
+              gateMode,
+              gateStartedAt: gateLease?.startedAt ?? null
             }),
             new Promise(resolve => {
               timeoutTimer = setTimeout(
@@ -1289,9 +1357,19 @@ export default class BaseOfferQueue {
     timeoutFlag,
     deadlineAt,
     priceDeadlineAt,
-    timeoutGuardEnabled = false
+    timeoutGuardEnabled = false,
+    queueWaitMs = null,
+    gateWaitMs = null,
+    gateMode = "",
+    gateStartedAt = null
   }) {
     const log = logger ?? this.logger;
+    const platformAdapter = order?.platform_account
+      ? createAccountView(this.platformAdapter, order.platform_account)
+      : this.platformAdapter;
+    const credentialCtx = order?.platform_account
+      ? getAccountParamContext(this.platName, order.platform_account)
+      : null;
     let offerRule;
     // result 声明在 try 外，catch 块可访问（异常前若 getEndOfferPrice 已执行，result 可能有值）
     let result;
@@ -1319,7 +1397,11 @@ export default class BaseOfferQueue {
         deadlineAt,
         priceDeadlineAt,
         timeoutFlag,
-        timeoutGuardEnabled
+        timeoutGuardEnabled,
+        queueWaitMs,
+        gateWaitMs,
+        gateMode,
+        gateStartedAt
       });
 
       // 超时检查：getEndOfferPrice 耗时过长已超时，不再继续后续提交流程
@@ -1385,7 +1467,7 @@ export default class BaseOfferQueue {
 
       // 按平台配置决定是否需要获取规则ID
       let rule_id, member_price;
-      if (this.platformAdapter.config.features.isNeedRuleId) {
+      if (platformAdapter.config.features.isNeedRuleId) {
         rule_id = await this.getRuleId(order, log, offerRule);
       }
       if (rule_id) {
@@ -1393,13 +1475,16 @@ export default class BaseOfferQueue {
       }
 
       // 提交报价（部分平台如麻花需要 offerRule 计算 isDirectGetOrder）
-      const offerParams = this.platformAdapter.config.params.offerParams({
-        order,
-        price: finalPrice,
-        ruleId: rule_id,
-        memberPrice: member_price,
-        offerRule
-      });
+      const offerParams = platformAdapter.config.params.offerParams(
+        {
+          order,
+          price: finalPrice,
+          ruleId: rule_id,
+          memberPrice: member_price,
+          offerRule
+        },
+        credentialCtx
+      );
       log.infoSave("准备提交报价", {
         order_number: order.order_number,
         finalPrice,
@@ -1453,7 +1538,7 @@ export default class BaseOfferQueue {
         log.infoSave("测试单不提交报价", logParams);
         return { res: { msg: "测试单暂不报价" }, offerRule };
       }
-      const res = await this.platformAdapter.submitOffer(offerParams, {
+      const res = await platformAdapter.submitOffer(offerParams, {
         logger: log
       });
       // 赋值报价返回的待确认订单id，以便出票时好反推出来报价订单号
@@ -1540,35 +1625,48 @@ export default class BaseOfferQueue {
         dictStore.dictInfo.fixedOfferToPlatList?.split(",") || [];
       if (!fixedOfferToPlatList.includes(order.plat_name)) return null;
 
+      const accountId = String(order.platform_account || "__legacy__");
+      const platformAdapter = order.platform_account
+        ? createAccountView(this.platformAdapter, order.platform_account)
+        : this.platformAdapter;
+      if (!this._platformQuotedCache.has(accountId)) {
+        this._platformQuotedCache.set(accountId, {
+          data: [],
+          fetchedAt: 0,
+          refreshPromise: null
+        });
+      }
+      const cache = this._platformQuotedCache.get(accountId);
       const now = Date.now();
       // 缓存过期时刷新：通过 Promise 锁保证同一时刻只有一个刷新请求
       if (
-        now - this._platformQuotedCache.fetchedAt > 30000 &&
-        !this._platformQuotedCache.refreshPromise
+        now - cache.fetchedAt > 30000 &&
+        !cache.refreshPromise
       ) {
-        this._platformQuotedCache.refreshPromise = (async () => {
+        cache.refreshPromise = (async () => {
           try {
-            const res = await this.platformAdapter.api.queryOfferRecord({
+            const res = await platformAdapter.api.queryOfferRecord({
               page: 1,
               limit: 50
             });
-            this._platformQuotedCache.data = res?.data || [];
-            this._platformQuotedCache.fetchedAt = Date.now();
+            cache.data = res?.data || [];
+            cache.fetchedAt = Date.now();
             // 日志在 IIFE 内部记录，确保多个并发等待者共享一次刷新时只记录一条
             logger.infoSave("刷新平台已报价缓存", {
-              count: this._platformQuotedCache.data.length
+              count: cache.data.length,
+              platform_account: order.platform_account || ""
             });
           } finally {
-            this._platformQuotedCache.refreshPromise = null;
+            cache.refreshPromise = null;
           }
         })();
       }
       // 并发请求等待同一个刷新 Promise 完成，避免缓存击穿
-      if (this._platformQuotedCache.refreshPromise) {
-        await this._platformQuotedCache.refreshPromise;
+      if (cache.refreshPromise) {
+        await cache.refreshPromise;
       }
 
-      const matchedRecord = this._platformQuotedCache.data.find(
+      const matchedRecord = cache.data.find(
         r => r.order_number === order.order_number
       );
       if (matchedRecord) {
@@ -1663,7 +1761,9 @@ export default class BaseOfferQueue {
         // pay_type 取自猎人订单（0-A钱包 1-B钱包，非猎人/缺失为 NULL）；
         // b_wallet_markup 为本次实际叠加的 B钱包加价（仅 B钱包订单写入，0=该规则未配加价）
         pay_type: order.pay_type ?? null,
-        b_wallet_markup: offerResult?.offerRule?.bWalletMarkupApplied ?? null
+        b_wallet_markup: offerResult?.offerRule?.bWalletMarkupApplied ?? null,
+        // T0-6：本次报价使用的平台账号（user_id 字符串；历史数据/缺列兜底见下方）
+        platform_account: order.platform_account || extra.platform_account || ""
       };
       // 提取第三方 ID 集合（跨订单复用）：成功/失败报价均可写入（失败单若已解析出影院/影片 ID 也可复用）
       const thirdPartyIds = offerResult?.cinemaInfo
@@ -1719,20 +1819,42 @@ export default class BaseOfferQueue {
    * @returns {Promise<Object>} 入库结果
    */
   async addOfferRecordWithWalletFallback(serOrderInfo, log) {
-    try {
-      return await svApi.addOfferRecord(serOrderInfo);
-    } catch (error) {
-      if (!isUnknownWalletRecordColumnError(error)) throw error;
-      const fallbackInfo = { ...serOrderInfo };
-      delete fallbackInfo.pay_type;
-      delete fallbackInfo.b_wallet_markup;
-      const res = await svApi.addOfferRecord(fallbackInfo);
-      log.warnSave(
-        "数据库未升级：报价记录未包含钱包字段，已剔除后重新入库，请运维执行 DDL",
-        { order_number: serOrderInfo.order_number }
-      );
-      return res;
+    const fallbackInfo = { ...serOrderInfo };
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await svApi.addOfferRecord(fallbackInfo);
+      } catch (error) {
+        lastError = error;
+        const unknownPlatformAccount = isUnknownPlatformAccountColumnError(error);
+        const unknownWallet = isUnknownWalletRecordColumnError(error);
+        let stripped = false;
+        if (unknownPlatformAccount && "platform_account" in fallbackInfo) {
+          delete fallbackInfo.platform_account;
+          stripped = true;
+        }
+        if (unknownWallet) {
+          ["pay_type", "b_wallet_markup"].forEach(key => {
+            if (key in fallbackInfo) {
+              delete fallbackInfo[key];
+              stripped = true;
+            }
+          });
+        }
+        if (!stripped) throw error;
+        log.warnSave(
+          "数据库未升级：报价记录剔除未执行 DDL 的新字段后重新入库，请运维统一执行 SQL",
+          {
+            order_number: serOrderInfo.order_number,
+            missing: [
+              ...(unknownPlatformAccount ? ["platform_account"] : []),
+              ...(unknownWallet ? ["pay_type/b_wallet_markup"] : [])
+            ]
+          }
+        );
+      }
     }
+    throw lastError;
   }
 
   /**

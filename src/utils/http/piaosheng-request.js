@@ -15,6 +15,10 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { platTokens } from "@/store/platTokens";
+import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
 import md5 from "@/utils/md5";
 
 const tokens = platTokens();
@@ -36,6 +40,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 25 * 1000
 });
+bindPlatformRequestInstance(instance, "piaosheng");
 
 /** 登录专用实例，避免走业务拦截器造成循环 */
 const loginClient = axios.create({
@@ -43,8 +48,8 @@ const loginClient = axios.create({
   timeout: 25 * 1000
 });
 
-let isFetchingToken = false;
-let tokenWaitQueue = [];
+const fetchingTokenKeys = new Set();
+const tokenWaitQueues = new Map();
 
 const isPiaoShengRequest = url =>
   url.indexOf("/psapi/") !== -1 || url.indexOf(PROD_BASE) !== -1;
@@ -60,9 +65,16 @@ const resolveRequestUrl = url => {
 
 /** 参考 lieren-request：AK→devCode，SK→key */
 const getPiaoShengCredentials = config => {
+  const accountId = config?.__platformAccount;
+  const creds = accountId
+    ? getPlatformRequestCredentials("piaosheng", config)
+    : null;
   const devCode =
-    config.data?.piaosheng_devCode || tokens.userInfo?.piaosheng_code;
-  const key = config.data?.piaosheng_key || tokens.userInfo?.piaosheng_key;
+    config.data?.piaosheng_devCode ||
+    (accountId ? creds?.piaosheng_code : tokens.userInfo?.piaosheng_code);
+  const key =
+    config.data?.piaosheng_key ||
+    (accountId ? creds?.piaosheng_key : tokens.userInfo?.piaosheng_key);
   console.log("piaosheng credentials:", devCode, key);
   return {
     devCode: devCode || "",
@@ -106,21 +118,41 @@ const applySignedHeaders = (config, { devCode, key, token, bodyjson }) => {
   config.data = bodyjson;
 };
 
-const getCachedToken = () =>
-  localStorage.getItem(TOKEN_STORAGE_KEY) || tokens.piaoShengToken || "";
+const getCachedToken = config => {
+  const accountId = config?.__platformAccount;
+  if (accountId) {
+    const creds = getPlatformRequestCredentials("piaosheng", config);
+    return creds?.token || "";
+  }
+  return localStorage.getItem(TOKEN_STORAGE_KEY) || tokens.piaoShengToken || "";
+};
 
-const getTokenFetchedAt = () =>
-  Number(localStorage.getItem(TOKEN_TIME_STORAGE_KEY) || 0);
+const getTokenFetchedAt = config => {
+  const accountId = config?.__platformAccount;
+  if (accountId) {
+    const creds = getPlatformRequestCredentials("piaosheng", config);
+    return Number(creds?.tokenFetchedAt || 0);
+  }
+  return Number(localStorage.getItem(TOKEN_TIME_STORAGE_KEY) || 0);
+};
 
-const saveToken = token => {
+const saveToken = (token, config) => {
+  const accountId = config?.__platformAccount;
+  if (accountId) {
+    tokens.updatePlatformAccount("piaosheng", accountId, {
+      token,
+      tokenFetchedAt: Date.now()
+    });
+    return;
+  }
   localStorage.setItem(TOKEN_STORAGE_KEY, token);
   localStorage.setItem(TOKEN_TIME_STORAGE_KEY, String(Date.now()));
   tokens.setPiaoShengPlatToken(token);
 };
 
-const shouldRefreshToken = () => {
-  const token = getCachedToken();
-  const fetchedAt = getTokenFetchedAt();
+const shouldRefreshToken = config => {
+  const token = getCachedToken(config);
+  const fetchedAt = getTokenFetchedAt(config);
   if (!token || !fetchedAt) return true;
   const age = Date.now() - fetchedAt;
   return age >= TOKEN_REFRESH_INTERVAL || age >= TOKEN_MAX_AGE;
@@ -136,7 +168,7 @@ const isTokenExpiredMsg = msg =>
 /**
  * 调用 dev/login 获取 token（独立请求，不走 instance 拦截器）
  */
-const fetchPiaoShengToken = async (devCode, key) => {
+const fetchPiaoShengToken = async (devCode, key, config) => {
   const bodyjson = "{}";
   const txntime = Date.now().toString();
   const sign = buildSign(bodyjson, key, txntime);
@@ -160,33 +192,36 @@ const fetchPiaoShengToken = async (devCode, key) => {
   if (!token) {
     throw new Error("获取票圣 token 为空");
   }
-  saveToken(token);
+  saveToken(token, config);
   return token;
 };
 
-const ensurePiaoShengToken = async (devCode, key, force = false) => {
-  if (!force && !shouldRefreshToken()) {
-    return getCachedToken();
+const ensurePiaoShengToken = async (devCode, key, force = false, config = {}) => {
+  if (!force && !shouldRefreshToken(config)) {
+    return getCachedToken(config);
   }
 
-  if (isFetchingToken) {
+  const fetchKey = String(config?.__platformAccount || "__legacy__");
+  if (fetchingTokenKeys.has(fetchKey)) {
     return new Promise((resolve, reject) => {
-      tokenWaitQueue.push({ resolve, reject });
+      const queue = tokenWaitQueues.get(fetchKey) || [];
+      queue.push({ resolve, reject });
+      tokenWaitQueues.set(fetchKey, queue);
     });
   }
 
-  isFetchingToken = true;
+  fetchingTokenKeys.add(fetchKey);
   try {
-    const token = await fetchPiaoShengToken(devCode, key);
-    tokenWaitQueue.forEach(item => item.resolve(token));
-    tokenWaitQueue = [];
+    const token = await fetchPiaoShengToken(devCode, key, config);
+    (tokenWaitQueues.get(fetchKey) || []).forEach(item => item.resolve(token));
+    tokenWaitQueues.delete(fetchKey);
     return token;
   } catch (error) {
-    tokenWaitQueue.forEach(item => item.reject(error));
-    tokenWaitQueue = [];
+    (tokenWaitQueues.get(fetchKey) || []).forEach(item => item.reject(error));
+    tokenWaitQueues.delete(fetchKey);
     throw error;
   } finally {
-    isFetchingToken = false;
+    fetchingTokenKeys.delete(fetchKey);
   }
 };
 
@@ -197,6 +232,9 @@ instance.interceptors.request.use(
       return config;
     }
 
+    if (config.__platformAccount && !getPlatformRequestCredentials("piaosheng", config)) {
+      return Promise.reject(new Error(`票圣平台账号 ${config.__platformAccount} 凭据缺失`));
+    }
     const { devCode, key } = getPiaoShengCredentials(config);
     if (!devCode || !key) {
       ElMessage.error("票圣接口配置缺失，请联系管理员");
@@ -224,7 +262,7 @@ instance.interceptors.request.use(
       return config;
     }
 
-    const token = await ensurePiaoShengToken(devCode, key);
+    const token = await ensurePiaoShengToken(devCode, key, false, config);
     applySignedHeaders(config, { devCode, key, token, bodyjson });
     return config;
   },
@@ -248,7 +286,7 @@ instance.interceptors.response.use(
     ) {
       if (isTokenExpiredMsg(data?.rtnMsg)) {
         const { devCode, key } = getPiaoShengCredentials(response.config);
-        return ensurePiaoShengToken(devCode, key, true)
+        return ensurePiaoShengToken(devCode, key, true, response.config)
           .then(() => instance(response.config))
           .catch(err => {
             sendWxPusherMessage({

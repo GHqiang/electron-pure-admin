@@ -51,7 +51,11 @@ export default class BaseBuyTicket {
     // 按订单的 plat_name 从工厂取（或创建）对应平台的共享适配器实例。注意该实例按平台名缓存、logger 只在首次创建时绑定，
     // 后续所有方法调用都必须显式传入 { logger: this.logger }（通过 options 参数）以避免跨订单日志串写，不能依赖适配器自带的 logger。
     this.platformAdapter = order.plat_name
-      ? platformFactory.get(order.plat_name, logger)
+      ? platformFactory.get(
+          order.plat_name,
+          logger,
+          order.platform_account || ""
+        )
       : null;
     this.currentParamsList = []; // 当前登录参数列表
     this.currentParamsInx = 0; // 当前登录参数索引

@@ -30,6 +30,28 @@ window.ipcRenderer = {
 // 兼容旧用法（vite-plugin-electron-renderer 实际未注入 window.electron，这里显式补上）
 window.electron = { ipcRenderer: window.ipcRenderer };
 
+// --------- 多实例标识（T0-1）---------
+// 渲染层 index.html 会把 window.process 覆盖为 {}，页面内读不到 argv；
+// preload 执行时 process 是真实的，从 argv 取主进程 additionalArguments 传入的 --app-type。
+declare global {
+  interface Window {
+    instanceInfo?: { appType: string; deviceId: string; instanceId: string };
+  }
+}
+
+const pickInstanceArg = (prefix: string) => {
+  const hit = process.argv.find(arg => arg.startsWith(prefix));
+  return hit ? hit.slice(prefix.length).trim() : "";
+};
+
+window.instanceInfo = {
+  // 缺省（未带 --app-type 启动）= 默认实例
+  appType: pickInstanceArg("--app-type=") || "default",
+  // 设备标识（机器级）与实例标识（设备+app_type），由主进程生成并透传
+  deviceId: pickInstanceArg("--device-id="),
+  instanceId: pickInstanceArg("--instance-id=")
+};
+
 // --------- Preload scripts loading ---------
 function domReady(
   condition: DocumentReadyState[] = ["complete", "interactive"]

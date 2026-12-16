@@ -214,6 +214,13 @@ const onLogin = async formEl => {
           await setDictTableList(rule);
           await setLocalRuleList(rule, user_id);
           await setNameTableList(rule);
+          // 运行配置（T0-4）：登录成功后启动增量拉取与指令分发
+          try {
+            const { runConfig } = await import("@/store/runConfig");
+            runConfig().start();
+          } catch (error) {
+            console.warn("[运行配置] 启动失败", error);
+          }
           // 获取后端路由
           await initRouter(rule);
           let getTopMenuPath = getTopMenu(true).path;

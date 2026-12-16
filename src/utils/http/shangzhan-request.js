@@ -11,6 +11,10 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { platTokens } from "@/store/platTokens";
+import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
 const tokens = platTokens();
 // 创建axios实例
 const instance = axios.create({
@@ -18,6 +22,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 15 * 1000
 });
+bindPlatformRequestInstance(instance, "shangzhan");
 
 const NODE_ENV = process.env.NODE_ENV;
 const IS_DEV = NODE_ENV === "development";
@@ -55,11 +60,20 @@ instance.interceptors.request.use(
       config.headers["Content-Type"] = "application/x-www-form-urlencoded";
 
       // console.log("config.headers", config.headers);
-      const token = tokens.shangzhanToken || "";
+      const accountId = config.__platformAccount;
+      const creds = accountId
+        ? getPlatformRequestCredentials("shangzhan", config)
+        : null;
+      if (accountId && !creds?.token) {
+        return Promise.reject(new Error(`商展平台账号 ${accountId} 凭据缺失`));
+      }
+      const token = (creds ? creds.token : tokens.shangzhanToken) || "";
 
       // 付勋："4E540CA451984A574540E2C4974E0E95";
       const appSecret = token || ""; // 请替换为实际的 app-secret
-      config.data["app-id"] = tokens?.userInfo?.phone || "";
+      config.data["app-id"] = creds
+        ? creds.phone || creds.mobile || ""
+        : tokens?.userInfo?.phone || "";
       config.data["time"] = parseInt(+new Date() / 1000);
       config.data = new URLSearchParams(config.data); // 转换为 URLSearchParams
 

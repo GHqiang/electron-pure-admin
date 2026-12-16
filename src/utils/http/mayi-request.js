@@ -9,6 +9,10 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { platTokens } from "@/store/platTokens";
+import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
 import md5 from "@/utils/md5";
 
 const tokens = platTokens();
@@ -18,6 +22,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 25 * 1000
 });
+bindPlatformRequestInstance(instance, "mayi");
 
 const NODE_ENV = process.env.NODE_ENV;
 const IS_DEV = NODE_ENV === "development";
@@ -27,8 +32,20 @@ let priKey = ""; // 兜哥商户密钥：9PX4UDEGH3NBODPNMP3LO2EBRTKSYHPW
 // 请求拦截器
 instance.interceptors.request.use(
   config => {
-    priKey = localStorage.getItem("mayiPlatSubToken");
-    merCode = localStorage.getItem("mayiPlatUserUUID");
+    const accountId = config.__platformAccount;
+    const creds = accountId
+      ? getPlatformRequestCredentials("mayi", config)
+      : null;
+    if (accountId) {
+      if (!creds?.subToken || !creds?.userUUID) {
+        return Promise.reject(new Error(`蚂蚁平台账号 ${accountId} 凭据缺失`));
+      }
+      priKey = creds.subToken;
+      merCode = creds.userUUID;
+    } else {
+      priKey = localStorage.getItem("mayiPlatSubToken");
+      merCode = localStorage.getItem("mayiPlatUserUUID");
+    }
     // 检查必填配置
     if (!merCode || !priKey) {
       console.error(

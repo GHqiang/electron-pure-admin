@@ -170,6 +170,7 @@ export default class YinghuasuanAdapter extends BasePlatformAdapter {
           event_data: order.order_sn
         },
         plat_name: "yinghuasuan",
+        platformAccountId: this.platformAccountId,
         logger: log
       });
     }

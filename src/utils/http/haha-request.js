@@ -4,6 +4,10 @@ import axios from "axios";
 import { ElMessage } from "element-plus";
 import { platTokens } from "@/store/platTokens";
 import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
+import {
   cryptoFunctions,
   logUpload,
   getCurrentTime,
@@ -16,6 +20,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 15 * 1000
 });
+bindPlatformRequestInstance(instance, "haha");
 
 const NODE_ENV = process.env.NODE_ENV;
 const IS_DEV = NODE_ENV === "development";
@@ -66,7 +71,14 @@ instance.interceptors.request.use(
     if (config.url.indexOf("/api/") !== -1) {
       // 猎人平台接口添加token
       // console.log("tokens.lierenToken", tokens.lierenToken);
-      const token = tokens.hahaToken || "";
+      const accountId = config.__platformAccount;
+      const creds = accountId
+        ? getPlatformRequestCredentials("haha", config)
+        : null;
+      if (accountId && !creds?.token) {
+        return Promise.reject(new Error(`哈哈平台账号 ${accountId} 凭据缺失`));
+      }
+      const token = (creds ? creds.token : tokens.hahaToken) || "";
       if (token) {
         config.headers["Token"] = `${token}`;
       }
@@ -106,7 +118,13 @@ instance.interceptors.response.use(
       return Promise.reject(data);
     }
     if (response.config.url.includes("/api/Synchro/pcToList")) {
-      data.data = cryptoFunctions.decrypt(data.data, tokens.hahaToken);
+      const creds = response.config.__platformAccount
+        ? getPlatformRequestCredentials("haha", response.config)
+        : null;
+      data.data = cryptoFunctions.decrypt(
+        data.data,
+        creds ? creds.token : tokens.hahaToken
+      );
       data.data = JSON.parse(data.data);
     }
     return data;

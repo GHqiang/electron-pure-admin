@@ -10,14 +10,31 @@ import {
 } from "@/utils/utils.js";
 import { dictTable } from "@/store/dictTable";
 import { isPlatQuotedRule } from "@/common/platQuoteRule";
-import { GET_APP_INFO } from "@/common/constant";
+import { GET_APP_INFO, getOfferFailType } from "@/common/constant";
+import md5 from "@/utils/md5";
 import {
   getMemberPriceCacheConfig,
   getOrFetchMemberPrice,
   getOrFetchMovieInfoContext
 } from "@/common/core/memberPriceService";
 import { enqueueMemberPriceQuoteMetric } from "@/common/core/memberPriceMetrics";
+import { getOfferMetricRuntimeMeta } from "@/common/core/offerMetricRuntime";
 const dictStore = dictTable();
+const metricNumber = value => {
+  if (value === undefined || value === null || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, num) : null;
+};
+const metricHash = value => {
+  if (value === undefined || value === null || value === "") return null;
+  try {
+    return md5.hex_md5(
+      typeof value === "string" ? value : JSON.stringify(value)
+    );
+  } catch (error) {
+    return null;
+  }
+};
 /**
  * 报价基类
  * 所有影院系列的报价类都应继承此类
@@ -62,14 +79,129 @@ export default class BaseOfferPrice {
       skipSteps: [],
       shadowChecked: 0,
       shadowSame: null,
-      cardParamMode: ""
+      cardParamMode: "",
+      apiCalls: {},
+      apiCallCount: 0,
+      resolveMs: null,
+      cardListMs: 0,
+      layoutMs: 0,
+      lockMs: 0,
+      priceCalcMs: null,
+      l0ShadowChecked: 0,
+      l0ShadowSame: 0,
+      l0ShadowDiff: 0,
+      keyHash: "",
+      cacheMissReason: "",
+      pricePolicy: "",
+      cardParamHash: null,
+      failureStage: "",
+      queueWaitMs: metricNumber(params?.queueWaitMs),
+      gateWaitMs: metricNumber(params?.gateWaitMs),
+      gateMode: params?.gateMode || "",
+      gateStartedAt: metricNumber(params?.gateStartedAt)
     };
+    this._quoteStage = "";
     let result;
     try {
       result = await this._getEndOfferPriceCore(params);
       return result;
     } finally {
       this._flushMemberPriceQuoteMetric(params, result, startedAt);
+    }
+  }
+
+  /**
+   * T0-9：只包装本次报价 manager 的 appApi 视图，统计 APP_API_OBJ 方法调用次数/耗时；
+   * 不修改共享 API 本体、不改变请求参数/返回/异常语义。
+   */
+  _wrapQuoteAppApi(api, metric) {
+    if (!api || typeof api !== "object") return api;
+    const wrapperCache = new Map();
+    return new Proxy(api, {
+      get: (target, prop) => {
+        if (typeof prop === "symbol" || prop === "then") {
+          return Reflect.get(target, prop, target);
+        }
+        if (wrapperCache.has(prop)) return wrapperCache.get(prop);
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== "function") return value;
+        const methodName = String(prop);
+        const lowerName = methodName.toLowerCase();
+        const wrapped = (...args) => {
+          metric.apiCalls[methodName] = (metric.apiCalls[methodName] || 0) + 1;
+          metric.apiCallCount++;
+          const apiStartedAt = Date.now();
+          const recordDuration = () => {
+            const duration = Date.now() - apiStartedAt;
+            if (lowerName.includes("lock")) {
+              metric.lockMs += duration;
+            } else if (
+              lowerName.includes("seat") ||
+              lowerName.includes("layout")
+            ) {
+              metric.layoutMs += duration;
+            } else if (
+              lowerName.includes("card") ||
+              lowerName.includes("quan")
+            ) {
+              metric.cardListMs += duration;
+            }
+          };
+          let result;
+          try {
+            result = value.apply(target, args);
+          } catch (error) {
+            recordDuration();
+            throw error;
+          }
+          if (result && typeof result.then === "function") {
+            return result.then(
+              resolved => {
+                recordDuration();
+                return resolved;
+              },
+              error => {
+                recordDuration();
+                throw error;
+              }
+            );
+          }
+          recordDuration();
+          return result;
+        };
+        wrapperCache.set(prop, wrapped);
+        return wrapped;
+      }
+    });
+  }
+
+  _wrapQuoteApiCalls() {
+    const metric = this._memberPriceQuoteMetric;
+    if (!metric) return;
+    const wrappedManagers = new Set();
+    Object.keys(this).forEach(key => {
+      const manager = this[key];
+      if (
+        manager &&
+        typeof manager === "object" &&
+        manager !== metric &&
+        manager.appApi &&
+        !wrappedManagers.has(manager)
+      ) {
+        wrappedManagers.add(manager);
+        try {
+          manager.appApi = this._wrapQuoteAppApi(manager.appApi, metric);
+        } catch (error) {
+          // 仅埋点包装失败，不影响报价
+        }
+      }
+    });
+    if (this.appApi) {
+      try {
+        this.appApi = this._wrapQuoteAppApi(this.appApi, metric);
+      } catch (error) {
+        // 仅埋点包装失败，不影响报价
+      }
     }
   }
 
@@ -96,12 +228,23 @@ export default class BaseOfferPrice {
       // 会员价上下文缓存本次是否命中（部分系列 getMovieInfo 有 cardList 等副作用，需要感知后重建）
       this._memberPriceContextFromCache = false;
 
+      const metric = this._memberPriceQuoteMetric;
       // 1. 初始化模块
+      this._quoteStage = "init";
+      const initStartedAt = Date.now();
       this.initModules(order);
+      this._wrapQuoteApiCalls();
+      const initMs = Date.now() - initStartedAt;
 
       // 2. 获取最终匹配的报价规则
+      this._quoteStage = "rule_match";
+      const matchStartedAt = Date.now();
       let offerRule = await this.getEndMatchOfferRule(order);
+      if (metric) {
+        metric.resolveMs = initMs + (Date.now() - matchStartedAt);
+      }
       if (!offerRule) {
+        if (metric) metric.failureStage = "rule_match";
         return this.buildErrorResponse();
       }
       this.logger.infoSave("最终匹配到的报价规则", offerRule);
@@ -127,12 +270,19 @@ export default class BaseOfferPrice {
         })
       ) {
         this.logger.warnSave("该规则由平台进行报价");
+        if (metric) metric.failureStage = "platform_quote";
         return this.buildErrorResponse(offerRule);
       }
 
       // 3. 获取成本价
+      this._quoteStage = "cost_price";
+      const calcStartedAt = Date.now();
       const cost_price = await this.getCostPrice(offerRule);
       if (!cost_price) {
+        if (metric) {
+          metric.failureStage = "cost_price";
+          metric.priceCalcMs = Date.now() - calcStartedAt;
+        }
         this.logger.errorSave("获取成本价失败");
         return this.buildErrorResponse(offerRule);
       }
@@ -161,6 +311,7 @@ export default class BaseOfferPrice {
           offerBasePrice
         });
       }
+      this._quoteStage = "price_calc";
       const endPrice = await this.calculateFinalPrice({
         cost_price,
         supplier_max_price: order.supplier_max_price,
@@ -170,8 +321,10 @@ export default class BaseOfferPrice {
         offerList,
         offerRule
       });
+      if (metric) metric.priceCalcMs = Date.now() - calcStartedAt;
 
       if (!endPrice) {
+        if (metric) metric.failureStage = "price_calc";
         return this.buildErrorResponse(offerRule);
       }
 
@@ -201,6 +354,10 @@ export default class BaseOfferPrice {
       }
       return this.buildSuccessResponse(endPrice, offerRule, order.order_number);
     } catch (error) {
+      if (this._memberPriceQuoteMetric) {
+        this._memberPriceQuoteMetric.failureStage =
+          this._quoteStage || "exception";
+      }
       this.logger?.errorSave("获取最终报价信息方法执行异常", error);
       return this.buildErrorResponse();
     }
@@ -394,15 +551,28 @@ export default class BaseOfferPrice {
       extra: options.extra || "",
       loader,
       logger: this.logger,
-      onSource: source => {
+      onSource: (source, meta = {}) => {
         this._memberPriceContextFromCache = source === "cache";
-        if (
-          this._memberPriceQuoteMetric &&
-          source === "cache" &&
-          !this._memberPriceQuoteMetric.l0Hit
-        ) {
-          this._memberPriceQuoteMetric.l0Hit = true;
-          this._memberPriceQuoteMetric.skipSteps.push("movieInfoResolve");
+        const metric = this._memberPriceQuoteMetric;
+        if (!metric) return;
+        if (source === "cache" && !metric.l0Hit) {
+          metric.l0Hit = true;
+          metric.skipSteps.push("movieInfoResolve");
+        }
+        if (meta?.keyHash && !metric.keyHash) {
+          metric.keyHash = meta.keyHash;
+        }
+        if (source === "shadow-live" && meta?.hit) {
+          if (meta.same === true) {
+            metric.l0ShadowChecked++;
+            metric.l0ShadowSame++;
+          } else if (meta.same === false) {
+            metric.l0ShadowChecked++;
+            metric.l0ShadowDiff++;
+          }
+        }
+        if (!metric.cacheMissReason && meta?.cacheMissReason) {
+          metric.cacheMissReason = meta.cacheMissReason;
         }
       }
     });
@@ -421,6 +591,11 @@ export default class BaseOfferPrice {
     areaInfo = "",
     loader
   }) {
+    const metric = this._memberPriceQuoteMetric;
+    if (metric) {
+      metric.pricePolicy = String(pricePolicy ?? "");
+      metric.cardParamHash = metricHash(cardParam);
+    }
     return await getOrFetchMemberPrice({
       appType: this.getMemberPriceAppType(),
       appName: this.appFlag,
@@ -453,6 +628,12 @@ export default class BaseOfferPrice {
           metric.shadowSame =
             info.same === true ? 1 : info.same === false ? 0 : null;
         }
+        if (info?.keyHash) {
+          metric.keyHash = info.keyHash;
+        }
+        if (info?.cacheMissReason !== undefined) {
+          metric.cacheMissReason = info.cacheMissReason || "";
+        }
         if (metric.cardParamMode === "" && cardParam !== undefined) {
           metric.cardParamMode = cardParam ? "card" : "none";
         }
@@ -470,6 +651,41 @@ export default class BaseOfferPrice {
       const order = params?.order || {};
       const offerRule = result?.offerRule || {};
       const skipSteps = metric.skipSteps || [];
+      const sessionId = this.getMemberPriceSessionId(order);
+      const success =
+        result &&
+        result.err_msg === undefined &&
+        result.endPrice !== null &&
+        result.endPrice !== undefined
+          ? 1
+          : 0;
+      const errMsg = result?.err_msg || "";
+      const errType = success ? null : getOfferFailType(errMsg);
+      const offerRuleIdRaw = offerRule.id ?? offerRule.offer_rule_id;
+      const offerRuleId =
+        offerRuleIdRaw !== undefined &&
+        offerRuleIdRaw !== null &&
+        offerRuleIdRaw !== "" &&
+        Number.isFinite(Number(offerRuleIdRaw))
+          ? Number(offerRuleIdRaw)
+          : null;
+      const ticketNumRaw = order.ticket_num;
+      const ticketNum =
+        ticketNumRaw !== undefined &&
+        ticketNumRaw !== null &&
+        ticketNumRaw !== "" &&
+        Number.isFinite(Number(ticketNumRaw))
+          ? Number(ticketNumRaw)
+          : null;
+      const l0ShadowChecked = metric.l0ShadowChecked || 0;
+      const gateStartedAt = metric.gateStartedAt;
+      const gateHoldMs =
+        gateStartedAt !== null &&
+        gateStartedAt !== undefined &&
+        Number.isFinite(Number(gateStartedAt))
+          ? Math.max(0, Date.now() - Number(gateStartedAt))
+          : null;
+      const offerType = offerRule.offerType ?? offerRule.offer_type;
       const record = {
         app_type: this.getMemberPriceAppType(),
         app_name: this.appFlag,
@@ -480,33 +696,66 @@ export default class BaseOfferPrice {
           offerRule.memberPriceRule !== null
             ? String(offerRule.memberPriceRule)
             : "",
+        gate_mode: metric.gateMode || "",
         cache_bypass_reason: metric.bypassReason || "",
         l0a_hit: metric.l0Hit ? 1 : null,
         l1_hit: metric.l1Hit ? 1 : null,
         skip_steps: skipSteps,
         skip_step_count: skipSteps.length,
+        api_calls: metric.apiCalls || {},
+        api_call_count: metric.apiCallCount || 0,
         total_duration_ms: Date.now() - startedAt,
-        success:
-          result &&
-          result.err_msg === undefined &&
-          result.endPrice !== null &&
-          result.endPrice !== undefined
-            ? 1
-            : 0,
-        err_msg: result?.err_msg || "",
+        queue_wait_ms: metric.queueWaitMs ?? null,
+        gate_wait_ms: metric.gateWaitMs ?? null,
+        gate_hold_ms: gateHoldMs,
+        resolve_ms: metric.resolveMs ?? null,
+        card_list_ms: metric.cardListMs || 0,
+        layout_ms: metric.layoutMs || 0,
+        lock_ms: metric.lockMs || 0,
+        price_calc_ms: metric.priceCalcMs ?? null,
+        submit_ms: null,
+        success,
+        err_type: errType,
+        err_msg: errMsg,
+        failure_stage: success ? "" : metric.failureStage || "",
+        key_hash: metric.keyHash || null,
+        offer_type:
+          offerType !== undefined && offerType !== null ? String(offerType) : "",
+        offer_rule_id: offerRuleId,
+        ticket_num: ticketNum,
+        price_policy:
+          metric.pricePolicy ||
+          (offerRule.memberPriceRule !== undefined &&
+          offerRule.memberPriceRule !== null
+            ? String(offerRule.memberPriceRule)
+            : ""),
+        device_id: "",
+        config_version: null,
+        cache_miss_reason: metric.cacheMissReason || "",
+        l0_shadow_same: l0ShadowChecked ? metric.l0ShadowSame : null,
+        l0_shadow_diff: l0ShadowChecked ? metric.l0ShadowDiff : null,
         shadow_checked: metric.shadowChecked ? 1 : null,
         shadow_same: metric.shadowSame,
-        session_present: this.getMemberPriceSessionId(order) ? 1 : 0,
+        session_present: sessionId ? 1 : 0,
         card_param_mode: metric.cardParamMode || "",
-        api_call_count: null
+        session_hash: metricHash(sessionId),
+        card_param_hash: metric.cardParamHash || null
       };
-      getMemberPriceCacheConfig()
-        .then(config => {
+      Promise.all([
+        getMemberPriceCacheConfig().catch(() => null),
+        getOfferMetricRuntimeMeta().catch(() => ({
+          deviceId: "",
+          configVersion: null
+        }))
+      ])
+        .then(([config, runtime]) => {
           enqueueMemberPriceQuoteMetric({
             ...record,
             cache_mode: config?.mode || "off",
             cache_enabled:
-              config?.mode === "on" || config?.mode === "shadow" ? 1 : null
+              config?.mode === "on" || config?.mode === "shadow" ? 1 : null,
+            device_id: runtime?.deviceId || "",
+            config_version: runtime?.configVersion ?? null
           });
         })
         .catch(() => {});

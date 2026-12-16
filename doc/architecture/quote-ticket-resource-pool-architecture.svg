@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1220" viewBox="0 0 1700 1220">
+  <defs>
+    <style>
+      text { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif; fill: #172033; }
+      .title { font-size: 30px; font-weight: 700; }
+      .subtitle { font-size: 16px; fill: #475569; }
+      .section { font-size: 18px; font-weight: 700; fill: #0f3d6e; }
+      .box-title { font-size: 18px; font-weight: 700; }
+      .box-text { font-size: 14px; fill: #334155; }
+      .small { font-size: 13px; fill: #475569; }
+      .edge-label { font-size: 13px; fill: #1d4ed8; font-weight: 600; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; rx: 16; }
+      .lane { fill: #eff6ff; stroke: #93c5fd; stroke-width: 1.5; rx: 12; }
+      .lane2 { fill: #f0fdf4; stroke: #86efac; stroke-width: 1.5; rx: 12; }
+      .lane3 { fill: #fff7ed; stroke: #fdba74; stroke-width: 1.5; rx: 12; }
+      .box { fill: #ffffff; stroke: #64748b; stroke-width: 1.5; rx: 10; }
+      .box-blue { fill: #ffffff; stroke: #3b82f6; stroke-width: 1.5; rx: 10; }
+      .box-green { fill: #ffffff; stroke: #16a34a; stroke-width: 1.5; rx: 10; }
+      .box-orange { fill: #ffffff; stroke: #ea580c; stroke-width: 1.5; rx: 10; }
+      .box-purple { fill: #ffffff; stroke: #7c3aed; stroke-width: 1.5; rx: 10; }
+      .arrow { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }
+      .dash { fill: none; stroke: #2563eb; stroke-width: 2; stroke-dasharray: 7 5; marker-end: url(#arrowBlue); }
+      .dashNoArrow { fill: none; stroke: #2563eb; stroke-width: 2; stroke-dasharray: 7 5; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1700" height="1220" fill="#f8fafc"/>
+  <text x="40" y="48" class="title">报价 / 出票稳定架构：平台账号通道 × 影院登录资源池</text>
+  <text x="40" y="78" class="subtitle">讨论稿 · 2026-12-16 · 平台账号是业务通道；影院登录/会员卡是执行资源；共享策略按系列/影院/账号配置</text>
+
+  <!-- Left main panel -->
+  <rect x="30" y="100" width="1120" height="1080" class="panel"/>
+  <text x="55" y="136" class="section">① 平台侧账号：两条独立业务通道（提高中标机会）</text>
+  <rect x="60" y="152" width="500" height="92" class="lane"/>
+  <text x="82" y="183" class="box-title">平台账号 A</text>
+  <text x="82" y="207" class="box-text">独立拉单 / 游标 / 限流 / 报价提交</text>
+  <text x="82" y="226" class="small">订单唯一键带 platform_account，不能串单提交</text>
+  <rect x="600" y="152" width="500" height="92" class="lane"/>
+  <text x="622" y="183" class="box-title">平台账号 B</text>
+  <text x="622" y="207" class="box-text">独立拉单 / 游标 / 限流 / 报价提交</text>
+  <text x="622" y="226" class="small">账号 A 异常只隔离 A，不影响 B</text>
+
+  <path d="M 310 244 L 310 286" class="arrow"/>
+  <path d="M 850 244 L 850 286" class="arrow"/>
+
+  <text x="55" y="280" class="section">② 报价 / 出票编排层（客户端 worker）</text>
+  <rect x="80" y="298" width="1000" height="62" class="box-blue"/>
+  <text x="102" y="323" class="box-title">订单状态机 + 幂等键</text>
+  <text x="102" y="345" class="box-text">platform + platform_account + platform_order_no → 待处理 / 报价中 / 已报价 / 已提交 / 已出票 / 失败</text>
+
+  <path d="M 300 360 L 300 386" class="arrow"/>
+  <rect x="80" y="388" width="390" height="72" class="box"/>
+  <text x="102" y="414" class="box-title">规则匹配（平台 ↔ 影院 多对多）</text>
+  <text x="102" y="435" class="box-text">平台账号 → 订单 → 规则 → app_type / 影院</text>
+  <text x="102" y="452" class="small">规则/价格策略始终实时匹配，不缓存失败结果</text>
+
+  <path d="M 300 460 L 300 488" class="arrow"/>
+  <rect x="80" y="490" width="390" height="78" class="box-green"/>
+  <text x="102" y="516" class="box-title">资源选路 / 申请租约</text>
+  <text x="102" y="537" class="box-text">查路由策略 → 主登录 → 读共享 / 写独占</text>
+  <text x="102" y="555" class="small">不遍历全部登录；失败才切备用</text>
+
+  <path d="M 300 568 L 300 596" class="arrow"/>
+  <rect x="80" y="598" width="390" height="76" class="box-purple"/>
+  <text x="102" y="624" class="box-title">报价执行：查询会员价</text>
+  <text x="102" y="645" class="box-text">L1 本地内存 → L2 共享缓存 → 影院实时接口</text>
+  <text x="102" y="662" class="small">稳定价格才回写缓存；名额型价不写普通缓存</text>
+
+  <path d="M 300 674 L 300 702" class="arrow"/>
+  <rect x="80" y="704" width="390" height="82" class="box-orange"/>
+  <text x="102" y="730" class="box-title">锁座 / 提交 / 出票 + 全系列核对</text>
+  <text x="102" y="751" class="box-text">同登录租约；提交前同上下文实时真实价核对</text>
+  <text x="102" y="770" class="small">diff：提交前阻断/重取；提交后告警+清缓存</text>
+
+  <!-- right inner column -->
+  <rect x="520" y="388" width="560" height="72" class="box-blue"/>
+  <text x="542" y="414" class="box-title">缓存分层</text>
+  <text x="542" y="435" class="box-text">L1 本地（毫秒级） + L2 共享（Redis / MySQL）</text>
+  <text x="542" y="452" class="small">只缓存普通会员价 / 会员日价 / 基础价；不缓存超限失败与卡折扣成本</text>
+
+  <rect x="520" y="478" width="560" height="98" class="box-orange"/>
+  <text x="542" y="504" class="box-title">名额型优惠（会员卡限票数）</text>
+  <text x="542" y="526" class="box-text">例：只剩 2 张优惠 → 1 票出票后只剩 1 张；ticket_num 进 key 不能解决</text>
+  <text x="542" y="546" class="box-text">方案：不缓存最终名额价；或缓存基础价 + 余额实时计算</text>
+  <text x="542" y="565" class="small">若必须缓存：带权威 quota_version + 全局事件失效 + 短 TTL</text>
+
+  <rect x="520" y="594" width="560" height="76" class="box-green"/>
+  <text x="542" y="620" class="box-title">出票成功 / diff / 配置变更 → 事件与版本</text>
+  <text x="542" y="641" class="box-text">任意设备/账号出票成功：更新额度，quota_version++，失效相关 L1/L2</text>
+  <text x="542" y="660" class="small">会员日：activity_date / promotion_id 进 key，TTL 不跨日/活动</text>
+
+  <rect x="520" y="690" width="560" height="96" class="box"/>
+  <text x="542" y="716" class="box-title">登录使用策略（按系列 / 影院 / 平台账号）</text>
+  <text x="542" y="738" class="box-text">并发严格：按平台账号分区（A→登录组1，B→登录组2）</text>
+  <text x="542" y="758" class="box-text">可共享只读：并发限额内共享；锁座/提交/出票独占租约</text>
+  <text x="542" y="777" class="small">登录 / 卡价格不同：业务指定主登录/默认卡，不做每单全量比价</text>
+
+  <!-- arrows between inner boxes -->
+  <path d="M 800 460 L 800 478" class="arrow"/>
+  <path d="M 800 576 L 800 594" class="arrow"/>
+  <path d="M 800 670 L 800 690" class="arrow"/>
+  <path d="M 470 628 L 520 628" class="dash"/>
+  <text x="477" y="620" class="edge-label">缓存读写</text>
+
+  <!-- Section 3 cinema APIs -->
+  <rect x="80" y="824" width="590" height="92" class="lane3"/>
+  <text x="102" y="853" class="box-title">③ 影院侧接口（外部依赖）</text>
+  <text x="102" y="878" class="box-text">getMovieInfo / 会员价 / 座位布局 / 锁座 / 提交 / 出票</text>
+  <text x="102" y="899" class="small">瞬时失败不能缓存；读失败可重试，写操作先查状态再决定</text>
+  <path d="M 300 786 L 300 824" class="arrow"/>
+  <path d="M 300 704 L 300 700" class="arrow" opacity="0"/>
+
+  <!-- Bottom legend inside left panel -->
+  <rect x="60" y="940" width="1030" height="214" class="lane2"/>
+  <text x="82" y="972" class="section">核心保证：报价正确性、出票稳定性与可观测性</text>
+  <text x="82" y="1000" class="box-text">1. 平台账号 A/B 是两条竞争通道：独立游标/限流/提交；订单幂等键隔离，不串单、不重复提交。</text>
+  <text x="82" y="1024" class="box-text">2. 一个影院有多个登录：按主登录 + 备用 + 租约/分区选择；不在线遍历全部登录，避免延迟和接口放大。</text>
+  <text x="82" y="1048" class="box-text">3. 登录允许共享，但按系列配置：只读共享受并发限制；锁座/提交/出票独占租约或按平台账号分区。</text>
+  <text x="82" y="1072" class="box-text">4. 会员日特惠：日期/活动 key，可缓存；会员卡限票数优惠：不缓存最终名额价，或基础价 + quota_version。</text>
+  <text x="82" y="1096" class="box-text">5. 全系列出票前实时核对；diff 清本地+共享缓存；context_changed 不误判；缓存故障回退实时取价。</text>
+  <text x="82" y="1120" class="box-text">6. 监控指标：缓存来源、shadow diff、ticket diff、命中率、接口调用、阶段耗时、额度版本、登录健康。</text>
+
+  <!-- Right panel backend -->
+  <rect x="1180" y="100" width="490" height="1080" class="panel"/>
+  <text x="1205" y="136" class="section">后端中心服务（权威状态）</text>
+
+  <rect x="1210" y="160" width="430" height="104" class="box-blue"/>
+  <text x="1232" y="188" class="box-title">登录路由策略</text>
+  <text x="1232" y="211" class="box-text">系列 / 影院 / 平台账号 → 主登录、备用</text>
+  <text x="1232" y="232" class="box-text">sharing_mode：共享 / 独占 / 按账号分区</text>
+  <text x="1232" y="251" class="small">优先级、权重、并发上限、生效时间</text>
+
+  <rect x="1210" y="288" width="430" height="112" class="box-green"/>
+  <text x="1232" y="316" class="box-title">影院登录资源池</text>
+  <text x="1232" y="339" class="box-text">app_type / app_name / login_id / mobile_hash</text>
+  <text x="1232" y="360" class="box-text">影院 → 登录（1:N）；会话健康、过期、熔断</text>
+  <text x="1232" y="381" class="small">稳定 login_id 身份，不把临时 session 当主键</text>
+
+  <rect x="1210" y="424" width="430" height="108" class="box-orange"/>
+  <text x="1232" y="452" class="box-title">会员卡 / 优惠券 / 名额版本</text>
+  <text x="1232" y="475" class="box-text">login_id → card_hash → 卡等级 / 活动 / 名额</text>
+  <text x="1232" y="496" class="box-text">quota_ledger：total / used / remaining（若权威）</text>
+  <text x="1232" y="517" class="small">quota_version++；外部渠道不可知 → 不缓存名额价</text>
+
+  <rect x="1210" y="558" width="430" height="96" class="box-purple"/>
+  <text x="1232" y="586" class="box-title">共享价格缓存 L2（仅稳定价）</text>
+  <text x="1232" y="609" class="box-text">cache_key_hash / login_id_hash / card_hash</text>
+  <text x="1232" y="630" class="small">price_type / context_version / quota_version / expires_at</text>
+
+  <rect x="1210" y="680" width="430" height="104" class="box-orange"/>
+  <text x="1232" y="708" class="box-title">出票 / 失效事件与版本</text>
+  <text x="1232" y="731" class="box-text">所有设备/账号出票成功、核对 diff、规则变更</text>
+  <text x="1232" y="752" class="box-text">→ bump quota/context version → 旧缓存弃用</text>
+  <text x="1232" y="773" class="small">不依赖“本设备 ticket 成功”才清缓存</text>
+
+  <rect x="1210" y="810" width="430" height="112" class="box"/>
+  <text x="1232" y="838" class="box-title">资源租约 / 订单状态</text>
+  <text x="1232" y="861" class="box-text">resource_lease：读共享 / 写独占 / TTL / 心跳</text>
+  <text x="1232" y="882" class="box-text">order_quote_state：平台+账号+订单 幂等</text>
+  <text x="1232" y="903" class="small">登录失效/限流自动标记健康，主备切换</text>
+
+  <rect x="1210" y="950" width="430" height="100" class="box-blue"/>
+  <text x="1232" y="978" class="box-title">可观测性与审计</text>
+  <text x="1232" y="1001" class="box-text">Trace：平台账号 / login_id / card_hash / 缓存来源</text>
+  <text x="1232" y="1022" class="box-text">指标：命中率、diff、超时、接口调用、出票成功率</text>
+
+  <text x="1210" y="1100" class="small">安全：不存明文 session / 完整卡号 / 手机号；</text>
+  <text x="1210" y="1122" class="small">缓存与日志仅存哈希 / 脱敏引用；客户端不直连 DB。</text>
+  <text x="1210" y="1150" class="small">灰度：shadow → 按 app_type/app_name 逐步 on → 指标闭环。</text>
+
+  <!-- dashed cross-panel connections -->
+  <path d="M 1210 332 C 1010 332, 620 488, 470 520" class="dash"/>
+  <text x="900" y="392" class="edge-label">选路 / 租约</text>
+
+  <path d="M 1210 606 C 1060 606, 600 620, 470 630" class="dash"/>
+  <text x="1028" y="600" class="edge-label">L2 读写</text>
+
+  <path d="M 1210 732 C 1050 732, 680 735, 470 738" class="dash"/>
+  <text x="1020" y="722" class="edge-label">出票事件 / 失效</text>
+</svg>

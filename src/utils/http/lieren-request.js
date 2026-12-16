@@ -8,6 +8,10 @@ import {
   formatErrInfo
 } from "@/utils/utils";
 import { platTokens } from "@/store/platTokens";
+import {
+  bindPlatformRequestInstance,
+  getPlatformRequestCredentials
+} from "@/common/core/platformAccounts/requestContext";
 import { saveFailLogToLocal } from "@/common/localFailLog";
 import { enqueueNetworkError } from "@/common/networkErrorBatcher";
 import { getServerBaseUrl } from "@/common/serverHost";
@@ -25,6 +29,7 @@ const instance = axios.create({
   baseURL: "",
   timeout: 25 * 1000
 });
+bindPlatformRequestInstance(instance, "lieren");
 
 const NODE_ENV = process.env.NODE_ENV;
 const IS_DEV = NODE_ENV === "development";
@@ -35,8 +40,19 @@ instance.interceptors.request.use(
     if (config.url.indexOf("/lieren/") !== -1) {
       // 猎人平台接口添加token
       // console.log("tokens.lierenToken", tokens.lierenToken);
-      config.headers.AK = config.data?.lieren_ak || tokens.userInfo?.lieren_ak;
-      config.headers.SK = config.data?.lieren_sk || tokens.userInfo?.lieren_sk;
+      const accountId = config.__platformAccount;
+      const creds = accountId
+        ? getPlatformRequestCredentials("lieren", config)
+        : null;
+      if (accountId && !creds) {
+        return Promise.reject(new Error(`猎人平台账号 ${accountId} 凭据缺失`));
+      }
+      config.headers.AK =
+        config.data?.lieren_ak ||
+        (creds ? creds.lieren_ak || "" : tokens.userInfo?.lieren_ak);
+      config.headers.SK =
+        config.data?.lieren_sk ||
+        (creds ? creds.lieren_sk || "" : tokens.userInfo?.lieren_sk);
 
       if (config.data?.lieren_ak) {
         delete config.data.lieren_ak;

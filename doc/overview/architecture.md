@@ -32,7 +32,20 @@
 └──────────────────────────────────────────────────┘
 ```
 
-**重构落地程度（已逐平台代码核实，修正了早期的笼统推测）**：平台层 11 个平台（CLAUDE.md 列出10个，另有一个被遗漏未写入CLAUDE.md的"票圣/PiaoSheng"，详见 `platforms/piaosheng.md`）中，**报价/拉单层**的模板方法复用程度普遍良好——猎人、哈哈、麻花、省APP、芒果、蚂蚁、洋葱、影划算（至少8个已核实）均是真实继承 `BaseOfferQueue`/`BasePlatformAdapter` 并只实现平台特有的 `fetchOrders()`/`fetchOrderList()` 等必需方法，核心调度/去重/证据采集逻辑全部复用基类，并非"占位继承+整段旧代码搬移"。**但出票阶段是真正的技术债**：无论哪个平台，解锁/确认接单/提交取票码/转单的实际执行路径都走 `src/common/autoTicket/buyTicket/platManage.js` 里的旧 `PlatCommon` 类，按 `plat_name` 字符串分支直接调原始 API，完全不经过任何 `*Adapter.js`；多个平台的 `doConfirmOrder()` 是空占位，与 `platform-config.js` 里 `needConfirmOrder: true` 的配置不一致（配置无实际效果）。另外**商展（Shangzhan）平台已停用**：`PlatformFactory.js` 中的注册已被注释，不再接入报价，但队列/抓取器代码未清理，属"入口已禁用、代码未删除"的中间态。影院系列层（7 个系列：SFC/UME/H5UME/LMA/辰星/凤凰/金逸，均已逐一核实）相对成熟；万达正在开发中，核心出票链路已完整实现并正式接入策略工厂；【再次核实修正，2026-11-30】后端城市映射能力（service/路由/定时任务三层）经二次核实已完整落地并挂载运行，并非最初判断的"未落地"（详见 `cinemas/wanda.md`）。
+**重构落地程度（已逐平台代码核实，修正了早期的笼统推测）**：平台层 11 个平台（CLAUDE.md 列出10个，另有一个被遗漏未写入CLAUDE.md的"票圣/PiaoSheng"，详见 `platforms/piaosheng.md`）中，**报价/拉单层**的模板方法复用程度普遍良好——猎人、哈哈、麻花、省APP、芒果、蚂蚁、洋葱、影划算（至少8个已核实）均是真实继承 `BaseOfferQueue`/`BasePlatformAdapter` 并只实现平台特有的 `fetchOrders()`/`fetchOrderList()` 等必需方法，核心调度/去重/证据采集逻辑全部复用基类，并非"占位继承+整段旧代码搬移"。
+
+**出票阶段（当前已接入平台适配器）**：`BaseBuyTicket` 与各影院系列的 `orderManage` 通过 `PlatformFactory` 取得平台适配器，确认接单/解锁/提交取票码/转单/申请换座由适配器执行（T0-6 起按订单 `platform_account` 取账号适配器视图，全流程使用中标账号凭据）；`src/common/autoTicket/buyTicket/platManage.js` 的旧 `PlatCommon` 类仍被部分类构造，但已不承担上述平台侧操作，属待清理旧代码。
+
+另外**商展（Shangzhan）平台已停用**：`PlatformFactory.js` 中的注册已被注释，不再接入报价，但队列/抓取器代码未清理，属"入口已禁用、代码未删除"的中间态。影院系列层（7 个系列：SFC/UME/H5UME/LMA/辰星/凤凰/金逸，均已逐一核实）相对成熟；万达正在开发中，核心出票链路已完整实现并正式接入策略工厂；【再次核实修正，2026-11-30】后端城市映射能力（service/路由/定时任务三层）经二次核实已完整落地并挂载运行，并非最初判断的"未落地"（详见 `cinemas/wanda.md`）。
+
+### 2.1 单活架构第 0 批（客户端代码现状，2026-12-16）
+
+- **运行配置**：`src/store/runConfig.js` 已接入启动拉取/60 秒轮询/本地快照兜底/版本回执/指令分发；配置页 `/set/runConfig`；配置中心 DDL 待统一执行。**未改任何字典值**。
+- **拉单 owner（T0-5）**：主进程 `electron/main/pullOwnerHub.ts` 维护每设备每平台唯一 owner（锁+心跳+JSONL+租约/ACK）；渲染层只包装适配器 3 个列表方法（`fetchOrderList` / `fetchTicketOrderList` / `fetchStayConfirmList`），22 个队列/拉单器子类未改；`pullOwnerMode = off（默认）/observe/on`。
+- **平台双账号（T0-6）**：`src/store/platTokens.js` 增加按平台→账号的凭据缓存（旧单账号字段保留）；`src/common/core/platformAccounts/` 负责账号配置读取、凭据加载、请求上下文（axios `config.__platformAccount`）、本机报价台账与待出票归属 claim；请求拦截器按账号注入凭据。`BaseOfferQueue` 按 `quoteAccounts` 逐账号报价并写 `offer_record.platform_account`；`adapterWrapper` 按 `quotePullAccounts` / `ticketPullAccounts` 分别拉单并分发 `pullAccount`；`BaseTicketQueue.handleNewOrder` 统一做待出票跨账号去重与中标账号归属判定（多候选无法唯一判定时 fail-closed），`BaseBuyTicket` 用中标账号适配器视图完成平台侧全流程；`ticket_record` 同步写 `platform_account`（缺列自动降级）。**未配置账号时回退当前登录账号单账号**；新增 `/runConfig/platformAccounts` 只读接口与 3 张表可空列脚本均待部署/执行。
+- **gate 容量数据采集（T0-7，observe）**：`src/common/core/offerAppGate.js` 在获得/释放 lease 时按 `app_name` 采集到达次数/到达率、服务时长（`gateHoldMs`/`serviceMs`）p50/p95/max、等待时长（`gateWaitMs`）分位数、排队过期率、出票占用 gate 时长（当日/窗口占比）与并发/等待峰值；`getOfferAppGateCapacityStats(appName?)` 输出单 app/全部 app 指标，`getOfferAppGateStats()` 旧字段保留并带 `byApp`。报价 `BaseOfferQueue` 传 `kind=offer` / `deadlineAt=offer_end_time`，出票 `BaseTicketQueue` 传 `kind=ticket`；开关走运行配置 `observe.gateStatsEnabled`（默认 true）。采集不阻塞、不改优先级/并发/等待队列；observe 实际等待/过期为 0，on 采真实等待且只统计不丢弃（丢弃留待 T1-2）。无 DDL/接口/字典变更。
+- **双活人工 runbook（T0-8）**：两台 Windows 设备按 `activeAppTypes` 互斥分工，每个 `app_type` 仅一台设备一个实例运行；本轮不做自动接管。实例心跳/归属复用 `run_instance`（`runConfig.pull` 60 秒刷新 `last_seen_at`，10 分钟活跃窗口），同 `app_type` 多活跃实例在 `/runConfig/pull`/`/instances` 返回 `conflicts`，客户端配置页 warning 横幅 + console 告警 + `reportConflicts` 节流 10 分钟的 `logUpload` 留痕，**只告警不阻断启动/配置应用/业务**。人工接管硬闸门是确认旧机已停止写入（失联/心跳超时不等于停机），完整步骤/回切/冲突处置/演练记录见 [`doc/runbooks/2026-12-16-双活人工接管runbook.md`](../runbooks/2026-12-16-双活人工接管runbook.md)；离线接口级冲突演练 25 项通过，真实双机接管演练待本地维护窗口执行。无 DDL/接口/字典变更。
+- **埋点补齐（T0-9）**：`BaseOfferPrice` 报价级埋点补报 `api_calls/api_call_count`（本次 managers 的 `appApi` Proxy 统计 `APP_API_OBJ` 方法调用，不改共享 API）、阶段耗时（`resolve_ms/price_calc_ms/card_list_ms/layout_ms/lock_ms`、`submit_ms=null`）、`err_type/failure_stage`、MD5 哈希（`session_hash/card_param_hash/key_hash`）、`offer_type/offer_rule_id/ticket_num/price_policy/device_id/config_version/cache_miss_reason`、`queue_wait_ms/gate_wait_ms/gate_hold_ms/gate_mode`；`l0_shadow_same/diff` 由 L0 shadow `onSource` 元信息逐单累计。`memberPriceService` 的 `onResult/onSource` 追加 `keyHash/cacheMissReason`（L0 含 `hit/same`），`verifyMemberPriceAtTicket` 支持 `verify_method`（默认 `total_fallback`，L1 shadow 为 `l1_shadow`）。服务端 `offerMetric.js` 白名单增 12 列 + `verify_method`，遇 `Unknown column` 逐列剔除重试（DDL 未执行仍写旧列）。新增 `doc/sql/2026-12-16-offer-metric-t0-9-columns.sql`（只写未执行）。
 
 ## 3. 核心基类（`src/common/core/`）
 
@@ -64,7 +77,7 @@
 | `src/common/autoTicket/buyTicket/<系列>/` | 每个影院系列 6 个子模块：`buyTicket.js`(继承BaseBuyTicket)、`offerManage.js`(继承BaseOfferPrice)、`cinemaManage.js`、`seatManage.js`、`orderManage.js`、`cardQuanManage.js` |
 | `src/store/cinemaList.js` | 影院配置（Pinia store） |
 | `src/store/appUserInfo.js` | 登录信息（localStorage） |
-| `src/store/platTokens.js` | 平台 Token 存储 |
+| `src/store/platTokens.js` | 平台 Token 存储（旧单账号字段 + T0-6 `platformAccounts` 多账号凭据缓存） |
 
 ## 5. 新增平台 / 新增影院的标准步骤
 
@@ -140,3 +153,7 @@
 - `2026-12-15-报价超时与应用级并发治理.md` — 报价超时治理（预算 deadline/提交预留/金逸单候选单次锁座/候选可扩量/清定时器）+ 设备内按 app_name 全局执行通道（出票优先、最早截止优先）+ 取价缓存协同
 - `2026-12-15-应用级并发通道分级配置与出票接入.md` — 应用级并发通道支持全局默认并发 + app_name/app_type 覆盖（优先级 app_name > app_type > 全局）+ 出票默认参与/可开关
 - `2026-12-15-全系列会员价取价服务与分层缓存实现.md` — 统一会员价取价服务（L0/L1、sessionId+取价卡参数 key、策略2绕过、observe/shadow/on、两级白名单）+ 八系列接入 + 埋点表/上报接口
+- `2026-12-16-T0-6-平台双账号改造.md` — 平台多账号凭据上下文/按账号注入、按配置双账号拉单与报价、中标账号归属与待出票跨账号去重、报价/出票记录 `platform_account`（缺列兜底，DDL 待执行）
+- `2026-12-16-T0-7-gate容量数据采集.md` — 按 app_name 采集到达率/服务时间 p50-p95-max/等待分位数/排队过期率/出票占用时长占比；新增容量查询 API 与 `observe.gateStatsEnabled` 开关，observe 行为不变
+- `2026-12-16-T0-8-双活人工runbook.md` — 双活人工接管 runbook 定稿；复用 `run_instance` 心跳/10 分钟冲突告警，客户端冲突告警追加节流 logUpload 留痕；离线双实例冲突演练 25 项通过
+- `2026-12-16-T0-9-埋点补齐.md` — 报价埋点补报 API 计数/阶段耗时/err_type/哈希/gate/L0 shadow 等字段；服务端白名单增 12 列 + verify_method 与缺列剔除重试；SQL 增量列脚本只写未执行

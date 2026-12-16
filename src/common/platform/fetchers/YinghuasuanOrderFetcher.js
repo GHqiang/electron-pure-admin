@@ -13,6 +13,8 @@ import {
 import svApi from "@/api/sv-api.js";
 import { platTokens } from "@/store/platTokens.js";
 import { GET_APP_INFO } from "@/common/constant.js";
+import { createAccountView } from "@/common/core/platformAccounts/requestContext";
+import { getTicketPullMeta } from "@/common/core/platformAccounts/ticketMeta";
 
 const tokens = platTokens();
 
@@ -181,11 +183,14 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
    * @param {string} inId - 平台待确认订单 id
    * @returns {Promise<Object|undefined>} 接单结果
    */
-  async confirmOrderWithRetry(inId) {
+  async confirmOrderWithRetry(inId, platformAccount = "") {
     let lastRes;
     for (let attempt = 1; attempt <= CONFIRM_MAX_RETRIES; attempt++) {
       try {
-        const res = await this.platformAdapter.confirmOrder({ in_id: inId });
+        const adapter = platformAccount
+          ? createAccountView(this.platformAdapter, platformAccount)
+          : this.platformAdapter;
+        const res = await adapter.confirmOrder({ in_id: inId });
         lastRes = res;
         if (!res?.error) return res;
       } catch (error) {
@@ -241,7 +246,23 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
       // 确认接单
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
-        const res = await this.confirmOrderWithRetry(item.in_id);
+        const meta = getTicketPullMeta(this.platName, item);
+        const candidateAccounts = meta?.pullAccounts || [];
+        const matchedOffer =
+          candidateAccounts.length > 1
+            ? offerList.find(
+                itemA =>
+                  itemA.order_id === item.in_id &&
+                  candidateAccounts.includes(String(itemA.platform_account || ""))
+              )
+            : null;
+        const platformAccount = matchedOffer
+          ? String(matchedOffer.platform_account)
+          : candidateAccounts[0] || "";
+        const res = await this.confirmOrderWithRetry(
+          item.in_id,
+          platformAccount
+        );
 
         if (!res?.error) {
           const offerRecord = offerList.find(
@@ -253,6 +274,7 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
             bro_id: item.bro_id,
             quote_price: item.quote_price,
             offer_order_number: offerRecord?.order_number,
+            platform_account: platformAccount,
             confirmOrderRes: res // 接单结果
           });
 
@@ -320,15 +342,29 @@ export default class YinghuasuanOrderFetcher extends BaseOrderFetcher {
    */
   async getOfferList() {
     try {
-      const res = await svApi.queryOfferList({
-        user_id: tokens.userInfo?.user_id,
-        plat_name: "yinghuasuan",
-        order_status: 1,
-        page_num: 1,
-        page_size: 300,
-        isNeedTotalNum: 0,
-        queryFields: "order_id,order_number,app_name"
-      });
+      let res;
+      try {
+        res = await svApi.queryOfferList({
+          user_id: tokens.userInfo?.user_id,
+          plat_name: "yinghuasuan",
+          order_status: 1,
+          page_num: 1,
+          page_size: 300,
+          isNeedTotalNum: 0,
+          queryFields: "order_id,order_number,app_name,platform_account"
+        });
+      } catch (error) {
+        // DDL 未执行（缺 platform_account 列）时退回旧字段查询
+        res = await svApi.queryOfferList({
+          user_id: tokens.userInfo?.user_id,
+          plat_name: "yinghuasuan",
+          order_status: 1,
+          page_num: 1,
+          page_size: 300,
+          isNeedTotalNum: 0,
+          queryFields: "order_id,order_number,app_name"
+        });
+      }
       return res.data.offerList || [];
     } catch (error) {
       console.error("获取影划算历史报价记录异常", error);

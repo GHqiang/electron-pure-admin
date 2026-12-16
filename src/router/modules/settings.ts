@@ -103,6 +103,15 @@ export default {
     },
 
     {
+      path: "/set/runConfig",
+      name: "runConfig",
+      component: () => import("@/views/runConfig/index.vue"),
+      meta: {
+        title: "运行配置",
+        keepAlive: true
+      }
+    },
+    {
       path: "/set/offerRecord",
       name: "offerRecord",
       component: () => import("@/views/offerRecord/index.vue"),

@@ -104,8 +104,14 @@ export default class MayiAdapter extends BasePlatformAdapter {
    */
   async _buildSubmitTicketParams(order, qrcode, options = {}) {
     const log = this._getLogger(options);
-    const priKey = localStorage.getItem("mayiPlatSubToken");
-    const merCode = localStorage.getItem("mayiPlatUserUUID");
+    const priKey = this.getPlatformCredential(
+      "subToken",
+      localStorage.getItem("mayiPlatSubToken")
+    );
+    const merCode = this.getPlatformCredential(
+      "userUUID",
+      localStorage.getItem("mayiPlatUserUUID")
+    );
     const blob = await generateTicketImage({ ...order, qrcode });
 
     let uploadParams = {
@@ -129,6 +135,7 @@ export default class MayiAdapter extends BasePlatformAdapter {
       url: "https://piao.mayiufu.com/open/api/order/uploadPicture",
       params: uploadParams,
       plat_name: "mayi",
+      platformAccountId: this.platformAccountId,
       logger: log
     });
     if (!fileUrl) {

@@ -1,5 +1,14 @@
 import { defineStore } from "pinia";
 
+const PLATFORM_ACCOUNTS_KEY = "platAccountTokens";
+let platformAccounts = {};
+try {
+  platformAccounts =
+    JSON.parse(window.localStorage.getItem(PLATFORM_ACCOUNTS_KEY) || "{}") || {};
+} catch {
+  platformAccounts = {};
+}
+
 let user = window.localStorage.getItem("userInfo");
 if (user) {
   user = JSON.parse(user);
@@ -20,6 +29,8 @@ export const platTokens = defineStore("platTokens", {
     piaoShengToken: "", // 票圣平台token
     // eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJzb20uempscm1vdmllLmNuIiwiYXVkIjoic29tLnpqbHJtb3ZpZS5jbiIsImlhdCI6MTcxNTM0NDk2MywibmJmIjoxNzE1MzQ0OTYzLCJleHAiOjE3MTc3NjQxNjMsImRhdGEiOnsiaWQiOjcxNDYzMiwidXNlcm5hbWUiOjcxNDYzMiwic3RhdHVzIjoxLCJvcGVuaWQiOiJvUXpFZjQ3a1ZLQ3F6bzRPSXl1ZHBZVllwX2g0In19.mwidYdjsGHIEnDxWlihB2LVdCtt0o1v_rrdbvSbSe50
     selfToken: "", // 平台自身token
+    // T0-6：按平台→账号缓存凭据包（只给带账号上下文的请求使用，旧单账号字段保持原样）
+    platformAccounts,
     userInfo:
       user ||
       {
@@ -135,6 +146,52 @@ export const platTokens = defineStore("platTokens", {
     setMemberPwd(data) {
       console.log("设置会员卡密码", data);
       this.userInfo.member_pwd = data;
+    },
+    // T0-6：合并写入某平台的账号凭据包并持久化（不触碰旧单账号字段）
+    setPlatformAccounts(plat, accounts = []) {
+      if (!plat) return;
+      const nextPlat = { ...(this.platformAccounts[plat] || {}) };
+      accounts.forEach(account => {
+        const id = String(account?.platformAccount || account?.userId || "");
+        if (!id) return;
+        nextPlat[id] = { ...(nextPlat[id] || {}), ...account, platformAccount: id };
+      });
+      this.platformAccounts = { ...this.platformAccounts, [plat]: nextPlat };
+      this.persistPlatformAccounts();
+    },
+    // T0-6：更新单个账号（token 续期等），返回更新后的引用
+    updatePlatformAccount(plat, accountId, patch = {}) {
+      const id = String(accountId || "");
+      if (!plat || !id) return null;
+      const current = this.platformAccounts?.[plat]?.[id] || {
+        platformAccount: id,
+        userId: id
+      };
+      const next = { ...current, ...patch, platformAccount: id };
+      this.platformAccounts = {
+        ...this.platformAccounts,
+        [plat]: { ...(this.platformAccounts?.[plat] || {}), [id]: next }
+      };
+      this.persistPlatformAccounts();
+      return next;
+    },
+    persistPlatformAccounts() {
+      try {
+        window.localStorage.setItem(
+          PLATFORM_ACCOUNTS_KEY,
+          JSON.stringify(this.platformAccounts || {})
+        );
+      } catch (error) {
+        console.warn("[平台账号] 持久化账号凭据缓存失败", error);
+      }
+    },
+    removePlatformAccounts() {
+      this.platformAccounts = {};
+      try {
+        window.localStorage.removeItem(PLATFORM_ACCOUNTS_KEY);
+      } catch {
+        /* 清理失败不影响主流程 */
+      }
     }
   }
 });

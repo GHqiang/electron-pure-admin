@@ -34,3 +34,7 @@ export const isUnknownQuanExchangeRatioError = error =>
 // 报价记录表 offer_record / offer_record_fail 缺钱包字段
 export const isUnknownWalletRecordColumnError = error =>
   isUnknownColumnError(error, ["pay_type", "b_wallet_markup"]);
+
+// 报价/出票记录表缺 platform_account 列（T0-6 双账号字段）
+export const isUnknownPlatformAccountColumnError = error =>
+  isUnknownColumnError(error, ["platform_account"]);

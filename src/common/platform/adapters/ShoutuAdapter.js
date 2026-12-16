@@ -236,9 +236,13 @@ export default class ShoutuAdapter extends BasePlatformAdapter {
       url: "https://gw.taototo.cn/movie/api/ticket/ticketImgUpload",
       params: {
         orderUUID: order.id,
-        userUUID: window.localStorage.getItem("shoutuPlatUserUUID") || ""
+        userUUID: this.getPlatformCredential(
+          "userUUID",
+          window.localStorage.getItem("shoutuPlatUserUUID") || ""
+        )
       },
       plat_name: "shoutu",
+      platformAccountId: this.platformAccountId,
       logger: log
     });
     if (!fileUrl) {
@@ -274,7 +278,10 @@ export default class ShoutuAdapter extends BasePlatformAdapter {
           ],
           realSeat: "",
           deleteImageStr: "",
-          userUUID: window.localStorage.getItem("shoutuPlatUserUUID"),
+          userUUID: this.getPlatformCredential(
+            "userUUID",
+            window.localStorage.getItem("shoutuPlatUserUUID")
+          ),
           isChangeSeat: 0
         })
       }

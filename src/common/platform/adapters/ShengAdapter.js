@@ -78,7 +78,7 @@ export default class ShengAdapter extends BasePlatformAdapter {
     while (page <= MAX_PAGE) {
       try {
         const res = await this.api.queryStayOfferList({
-          supplierCode: tokens.shengToken,
+          supplierCode: this.getPlatformCredential("token", tokens.shengToken),
           status: "0", // 0待报价订单，1已报价订单
           ...params, // 允许外部覆盖 supplierCode 等参数
           page // page 由翻页循环控制，覆盖外部传入
@@ -150,13 +150,13 @@ export default class ShengAdapter extends BasePlatformAdapter {
       const params1 = {
         page: 1,
         status: "2", // 2表示未接单的订单
-        supplierCode: tokens.shengToken,
+        supplierCode: this.getPlatformCredential("token", tokens.shengToken),
         ...params
       };
       const params2 = {
         page: 1,
         status: "5", // 5表示已接单的订单
-        supplierCode: tokens.shengToken,
+        supplierCode: this.getPlatformCredential("token", tokens.shengToken),
         ...params
       };
 
@@ -199,7 +199,7 @@ export default class ShengAdapter extends BasePlatformAdapter {
     try {
       const params = {
         orderCode: _order?.order_number,
-        supplierCode: _order?.supplierCode
+        supplierCode: this.getPlatformCredential("token", _order?.supplierCode)
       };
       log.infoSave("确认接单参数", { params });
       res = await this.api.confirmOrder(params);
@@ -257,7 +257,7 @@ export default class ShengAdapter extends BasePlatformAdapter {
     return {
       params: {
         orderCode: order.order_number,
-        supplierCode: order.supplierCode,
+        supplierCode: this.getPlatformCredential("token", order.supplierCode),
         deliverInfos: JSON.stringify([{ code: qrcode }]),
         success: true
       }
@@ -286,7 +286,7 @@ export default class ShengAdapter extends BasePlatformAdapter {
     try {
       const params = {
         orderCode: order.order_number,
-        supplierCode: order.supplierCode
+        supplierCode: this.getPlatformCredential("token", order.supplierCode)
       };
       log.infoSave("申请换座入参", params);
       const res = await this.api.applySeatChange(params);

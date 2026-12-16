@@ -14,6 +14,13 @@ import refreshLocalOfferRuleList, {
   queryAppOfferRuleList
 } from "@/common/ruleStoreRefresh";
 import { platTokens } from "@/store/platTokens";
+import { isUnknownPlatformAccountColumnError } from "@/common/dbColumnFallback.js";
+import { ensurePlatformAccounts } from "./platformAccounts/accountService.js";
+import { getCurrentPlatformAccountId } from "./platformAccounts/credentialStore.js";
+import {
+  markOwnershipTicketed,
+  resolveTicketOwner
+} from "./platformAccounts/ownership.js";
 const tokens = platTokens();
 import {
   GET_APP_TYPE_LIST,
@@ -30,6 +37,7 @@ import {
   getOfferAppGateLimit,
   resolveOfferAppGateConfig
 } from "@/common/core/offerAppGate";
+import { resolveGateStatsContext } from "@/common/core/gateCapacityConfig";
 import { toRaw } from "vue";
 import { storeToRefs } from "pinia";
 import { useDataTableStore } from "@/store/offerRule";
@@ -197,6 +205,38 @@ export default class BaseTicketQueue {
       }
     });
     window.dispatchEvent(ackEvent);
+
+    // T0-6：待出票跨账号归属判定（所有派发/直接换座事件最终都经过这里）
+    if (!this.isTestOrder) {
+      try {
+        const owner = await resolveTicketOwner(order);
+        if (owner.ambiguous || !owner.ownerAccount) {
+          this.reportOwnershipAmbiguous(order, owner);
+          return;
+        }
+        if (
+          order.pull_account &&
+          String(order.pull_account) !== String(owner.ownerAccount)
+        ) {
+          this.logger.infoSave("非中标账号看到待出票订单，已跳过", {
+            order_number: order.order_number,
+            app_name: this.appFlag,
+            pull_account: order.pull_account,
+            platform_account: owner.ownerAccount,
+            reason: owner.reason
+          });
+        }
+      } catch (error) {
+        // fail-closed：归属判定异常不进入出票，避免重复锁座/支付
+        this.reportOwnershipAmbiguous(order, {
+          reason: "resolve_error",
+          detail: { error: String(error?.message || error) }
+        });
+        return;
+      }
+    } else if (!order.platform_account) {
+      order.platform_account = getCurrentPlatformAccountId();
+    }
 
     // 检查是否已经处理过此订单（实例内 + 全局，防止重复监听器）
     const orderKey = order.plat_name + "_" + order.order_number;
@@ -492,6 +532,52 @@ export default class BaseTicketQueue {
   }
 
   /**
+   * T0-6：中标归属不明/判定异常时跳过并告警（节流 5 分钟/订单，避免每轮刷屏）
+   */
+  reportOwnershipAmbiguous(order, result = {}) {
+    const plat = order?.plat_name || "";
+    const raw =
+      result?.detail?.rawOrderNo ||
+      order?.quote_order_number ||
+      order?.plat_order_sn ||
+      order?.order_number ||
+      "";
+    const detail = {
+      order_number: order?.order_number || "",
+      app_name: order?.app_name || this.appFlag,
+      plat_name: plat,
+      raw_order_no: raw,
+      reason: result?.reason || "ambiguous",
+      detail: result?.detail || null
+    };
+    const log = new Logger({ logType: 3 });
+    log.init(order || {});
+    log.errorSave(
+      "待出票订单中标归属不明确，已跳过自动出票，请人工处理",
+      detail
+    );
+    log.logUpload().catch(() => {});
+    if (!window.__ticketOwnershipAlertAt) {
+      window.__ticketOwnershipAlertAt = new Map();
+    }
+    const key = `${plat}|${raw}`;
+    const lastAt = window.__ticketOwnershipAlertAt.get(key) || 0;
+    if (Date.now() - lastAt < 5 * 60 * 1000) return;
+    window.__ticketOwnershipAlertAt.set(key, Date.now());
+    if (window.__ticketOwnershipAlertAt.size > 500) {
+      const firstKey = window.__ticketOwnershipAlertAt.keys().next().value;
+      window.__ticketOwnershipAlertAt.delete(firstKey);
+    }
+    sendWxPusherMessage({
+      orderInfo: order,
+      failReason: `中标账号归属不明（${detail.reason}），已跳过自动出票，未锁座/未支付`,
+      transferTip:
+        "请人工确认中标账号与订单状态；候选账号：" +
+        JSON.stringify(result?.detail?.candidates || [])
+    }).catch(() => {});
+  }
+
+  /**
    * 刷新本地报价规则列表（SV 侧规则变更后，出票时本地 store 可能过期，
    * 重新拉取启用/仅报价规则更新 store，供 lierenRuleCheck 匹配重试）
    * @returns {Promise<boolean>} 是否刷新成功
@@ -528,6 +614,7 @@ export default class BaseTicketQueue {
         quan_value: offerRule?.quanValue, // 用券类型
         rewards: LIERENR_REWARDS[order.order_urgent] || 0, // 0-普通 1-加急 2-特急 3-vip
         fee_rate: getPlatFeeRate(order),
+        platform_account: order.platform_account || "",
 
         order_status: 1,
         processing_time: getCurrentTime(),
@@ -549,7 +636,18 @@ export default class BaseTicketQueue {
         serOrderInfo.app_type = targetInfo.app_type_code;
       }
       this.logger.infoSave("补全猎人报价记录入参", serOrderInfo);
-      await svApi.addOfferRecord(serOrderInfo);
+      try {
+        await svApi.addOfferRecord(serOrderInfo);
+      } catch (error) {
+        if (!isUnknownPlatformAccountColumnError(error)) throw error;
+        const fallbackInfo = { ...serOrderInfo };
+        delete fallbackInfo.platform_account;
+        this.logger.warnSave(
+          "数据库未升级：出票补报价记录剔除 platform_account 后重试",
+          { order_number: order.order_number }
+        );
+        await svApi.addOfferRecord(fallbackInfo);
+      }
     } catch (error) {
       this.logger.errorSave("补全猎人报价记录异常", { error, rule, order });
     }
@@ -577,6 +675,19 @@ export default class BaseTicketQueue {
           }
         } else {
           logger.init(order);
+          if (!this.isTestOrder && order.plat_name) {
+            try {
+              await ensurePlatformAccounts(
+                order.plat_name,
+                order.platform_account ? [order.platform_account] : undefined
+              );
+            } catch (error) {
+              console.warn(
+                `[平台账号] ${order.plat_name} 出票前加载 ${order.platform_account || ""} 凭据失败`,
+                error
+              );
+            }
+          }
           const orderHandleStartAt = Date.now();
           const queueWaitMs = order._ticketEnqueueAt
             ? orderHandleStartAt - order._ticketEnqueueAt
@@ -593,10 +704,18 @@ export default class BaseTicketQueue {
             // 出票默认参与应用级通道（与报价共用、priority=-Infinity 最高优先）；
             // 可通过 offerAppGateTicketEnabled=off 关闭出票参与；mode=off 时整体不生效
             if (gateConfig.mode !== "off" && gateConfig.ticketEnabled) {
+              const gateStats = await resolveGateStatsContext({
+                appName: this.appFlag,
+                appType
+              });
               gateLease = await acquireOfferAppGateSlot(this.appFlag, {
                 mode: gateConfig.mode,
                 limit: getOfferAppGateLimit(gateConfig, this.appFlag, appType),
-                priority: -Infinity
+                priority: -Infinity,
+                kind: "ticket",
+                appType,
+                deviceId: gateStats.deviceId,
+                statsEnabled: gateStats.enabled
               });
               if (gateLease?.waitedMs > 0) {
                 logger.infoSave("出票等待应用级执行通道", {
@@ -635,6 +754,7 @@ export default class BaseTicketQueue {
               ticket_queue_wait_ms: queueWaitMs,
               ticket_handle_duration_ms: ticketHandleDurationMs
             });
+            if (res?.submitRes) markOwnershipTicketed(order);
           } else {
             // V3 P1-2：同左，入队即返回
             logger.logUpload().catch(() => {});
@@ -741,6 +861,9 @@ export default class BaseTicketQueue {
         coupons,
         usePath
       } = res;
+      const platformAccount = String(
+        order?.platform_account || offerRule?.platform_account || ""
+      );
       let { err_msg: errMsg, err_info: errInfo } =
         logger.getLastErrMsgAndInfo() || {};
       // fallback: 从出票结果中取错误信息（某些场景logger可能已被logUpload清空）
@@ -787,65 +910,82 @@ export default class BaseTicketQueue {
         // 重新出票过程中再次申请换座：保持 order_status=9，等待下次拉单检测换座结果
         // 否则 order_status 会被置为 2(失败)，导致后续拉单过滤掉该订单无法继续出票
         if (res.isApplyChangeSeat) {
-          await svApi.updateTicketRecord({
-            whereObj: {
-              order_number: order.order_number,
-              plat_name: order.plat_name,
-              user_id
+          await this._writeTicketRecordWithPlatformFallback(
+            "update",
+            {
+              whereObj: {
+                order_number: order.order_number,
+                plat_name: order.plat_name,
+                user_id
+              },
+              updateObj: {
+                order_status: 9, // 申请换座中
+                change_seat_info: `申请换座中，原座位：${order.lockseat}`,
+                platform_account: platformAccount
+              }
             },
-            updateObj: {
-              order_status: 9, // 申请换座中
-              change_seat_info: `申请换座中，原座位：${order.lockseat}`
-            }
-          });
+            logger
+          );
           return;
         }
         const order_status = submitRes ? 1 : 2;
         if (order_status === 1) {
-          await svApi.updateTicketRecord({
-            whereObj: {
-              order_number: order.order_number,
-              plat_name: order.plat_name,
-              user_id
-            },
-            updateObj: withAgainSuccessRecordExtras(
-              {
-                order_status: 1,
-                profit: res?.profit ?? "",
-                qrcode: res?.qrcode ?? "",
-                quan_type: res?.quanType ?? "",
-                quan_value: offerRule?.quan_value ?? "",
-                quan_code: res?.quan_code ?? "",
-                card_id: res?.card_id ?? "",
-                card_num: res?.cardNum ?? "",
-                mobile: res?.mobile,
-                err_msg: "重新出票成功",
-                // V3 L0：重新出票成功后回写用券用卡快照（数值列传 null 防 DECIMAL 1366）
-                payment_amount: res?.paymentAmount ?? null,
-                card_balance: res?.cardBalance ?? null,
-                coupons:
-                  typeof res?.coupons === "string"
-                    ? res.coupons
-                    : JSON.stringify(res?.coupons ?? []),
-                use_path: res?.usePath ?? ""
+          await this._writeTicketRecordWithPlatformFallback(
+            "update",
+            {
+              whereObj: {
+                order_number: order.order_number,
+                plat_name: order.plat_name,
+                user_id
               },
-              order
-            )
-          });
-        } else {
-          await svApi.updateTicketRecord({
-            whereObj: {
-              order_number: order.order_number,
-              plat_name: order.plat_name,
-              user_id
+              updateObj: {
+                ...withAgainSuccessRecordExtras(
+                  {
+                    order_status: 1,
+                    profit: res?.profit ?? "",
+                    qrcode: res?.qrcode ?? "",
+                    quan_type: res?.quanType ?? "",
+                    quan_value: offerRule?.quan_value ?? "",
+                    quan_code: res?.quan_code ?? "",
+                    card_id: res?.card_id ?? "",
+                    card_num: res?.cardNum ?? "",
+                    mobile: res?.mobile,
+                    err_msg: "重新出票成功",
+                    // V3 L0：重新出票成功后回写用券用卡快照（数值列传 null 防 DECIMAL 1366）
+                    payment_amount: res?.paymentAmount ?? null,
+                    card_balance: res?.cardBalance ?? null,
+                    coupons:
+                      typeof res?.coupons === "string"
+                        ? res.coupons
+                        : JSON.stringify(res?.coupons ?? []),
+                    use_path: res?.usePath ?? ""
+                  },
+                  order
+                ),
+                platform_account: platformAccount
+              }
             },
-            updateObj: {
-              order_status: 2,
-              // V3：失败原因带真实根因（getLastErrMsgAndInfo 优先根因缓存，非降级动作）
-              err_msg: errMsg ? `重新出票失败-${errMsg}` : "重新出票失败",
-              ...(res?.profit ? { profit: res.profit } : {})
-            }
-          });
+            logger
+          );
+        } else {
+          await this._writeTicketRecordWithPlatformFallback(
+            "update",
+            {
+              whereObj: {
+                order_number: order.order_number,
+                plat_name: order.plat_name,
+                user_id
+              },
+              updateObj: {
+                order_status: 2,
+                // V3：失败原因带真实根因（getLastErrMsgAndInfo 优先根因缓存，非降级动作）
+                err_msg: errMsg ? `重新出票失败-${errMsg}` : "重新出票失败",
+                platform_account: platformAccount,
+                ...(res?.profit ? { profit: res.profit } : {})
+              }
+            },
+            logger
+          );
         }
         // 换座出票（仅取票码模式）：队列跑完即通知界面弹取票码，不依赖列表轮询。
         // 影划算/票圣/麻花的出票记录里 order_number 是报价单号、出票单号在 plat_order_sn，
@@ -932,6 +1072,7 @@ export default class BaseTicketQueue {
         rule,
         offer_from: offerRule?.plat_rule_id ? 1 : 2, // 1-平台报价 2-机器报价
         rule_id: offerRule?.plat_rule_id || offerRule?.offer_rule_id || "",
+        platform_account: platformAccount,
         ticket_queue_wait_ms: extra.ticket_queue_wait_ms ?? null,
         ticket_handle_duration_ms: extra.ticket_handle_duration_ms ?? null,
         // V3 L0：用券用卡快照（各系列 buyTicket 采集挂到 ticketRes）
@@ -951,12 +1092,42 @@ export default class BaseTicketQueue {
       if (targetAppInfo) {
         serOrderInfo.app_type = targetAppInfo.app_type_code;
       }
-      await svApi.addTicketRecord(serOrderInfo);
+      await this._writeTicketRecordWithPlatformFallback(
+        "add",
+        serOrderInfo,
+        logger
+      );
     } catch (error) {
       logger.errorSave("保存出票记录异常", { error });
     } finally {
       // V3 P1-2：日志上传入队即返回，出票不等待（err_msg 已在上方捕获进 serOrderInfo，不受影响）
       logger.logUpload().catch(() => {});
+    }
+  }
+
+  /**
+   * T0-6：出票记录新增/更新时携带 platform_account；数据库未执行 DDL 缺列时剔除后重试
+   */
+  async _writeTicketRecordWithPlatformFallback(mode, payload, logger) {
+    const write =
+      mode === "add" ? svApi.addTicketRecord : svApi.updateTicketRecord;
+    try {
+      return await write(payload);
+    } catch (error) {
+      if (!isUnknownPlatformAccountColumnError(error)) throw error;
+      const fallback = { ...payload };
+      if (fallback.updateObj) {
+        fallback.updateObj = { ...fallback.updateObj };
+        delete fallback.updateObj.platform_account;
+      }
+      delete fallback.platform_account;
+      logger.warnSave(
+        "数据库未升级：出票记录剔除 platform_account 后重试，请运维统一执行 SQL",
+        {
+          order_number: payload.order_number || payload.whereObj?.order_number || ""
+        }
+      );
+      return await write(fallback);
     }
   }
 

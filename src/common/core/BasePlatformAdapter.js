@@ -10,6 +10,7 @@ import svApi from "@/api/sv-api";
 import { formatErrInfo, sendWxPusherMessage } from "@/utils/utils";
 import { TICKET_CODE_READY_EVENT } from "@/common/constant";
 import { buildOnlyTicketCodeRecordPatch } from "../autoTicket/buyTicket/common/manualSeatChange.js";
+import { resolvePlatformCredentials } from "./platformAccounts/credentialStore.js";
 
 // 旧 trial() 的默认总耗时上限（秒）：解锁重试累计超过该时长即放弃，走转单兜底。
 // 迁移后保持与旧实现一致，避免 mayi（60 次 × 1 秒）在接口慢时无限拖住出票流程。
@@ -33,6 +34,7 @@ export default class BasePlatformAdapter {
     this.logger = logger || new Logger({ logType: 1 });
     this.isTestOrder = isTestOrder;
     this.config = getPlatformConfig(platName);
+    this.platformAccountId = "";
     if (!this.config) {
       throw new Error(`未找到平台配置: ${platName}`);
     }
@@ -45,6 +47,35 @@ export default class BasePlatformAdapter {
    */
   _getLogger(options = {}) {
     return options?.logger ?? this.logger;
+  }
+
+  /**
+   * T0-6：取当前账号（账号视图 Proxy 会覆盖本方法）的凭据字段；无账号上下文返回 fallback。
+   */
+  getPlatformCredential(key, fallback = "") {
+    const accountId = this.platformAccountId;
+    if (!accountId) return fallback;
+    const creds = resolvePlatformCredentials(this.platName, accountId);
+    if (!creds) return fallback;
+    if (key === "supplierCode") return creds.token ?? fallback;
+    return creds[key] ?? fallback;
+  }
+
+  /** 参数转换上下文（守兔 userUUID / 省 supplierCode 等），无账号上下文返回 null（走旧逻辑） */
+  getParamContext() {
+    const accountId = this.platformAccountId;
+    if (!accountId) return null;
+    const creds = resolvePlatformCredentials(this.platName, accountId);
+    if (!creds) return null;
+    return {
+      platformAccount: String(accountId),
+      token: creds.token || "",
+      supplierCode: creds.token || "",
+      subToken: creds.subToken || "",
+      userUUID: creds.userUUID || "",
+      phone: creds.phone || "",
+      mobile: creds.mobile || ""
+    };
   }
 
   /**
@@ -87,7 +118,7 @@ export default class BasePlatformAdapter {
     const attempt = maxAttempts - retryCount + 1;
     const log = this._getLogger(options);
     try {
-      const params = this.config.params.unlockParams(order);
+      const params = this.config.params.unlockParams(order, this.getParamContext());
       // 日志文案对齐旧 platManage.unlockSeat（便于灰度期逐条比对）
       log.infoSave("解锁座位入参", params);
 
@@ -146,7 +177,11 @@ export default class BasePlatformAdapter {
    * @returns {Promise<{params?: Object, result?: Object}>}
    */
   async _buildSubmitTicketParams(order, qrcode, options = {}) {
-    const params = this.config.params.submitParams(order, qrcode);
+    const params = this.config.params.submitParams(
+      order,
+      qrcode,
+      this.getParamContext()
+    );
     return { params };
   }
 
@@ -284,7 +319,11 @@ export default class BasePlatformAdapter {
     }
 
     try {
-      const params = this.config.params.transferParams(order, reason);
+      const params = this.config.params.transferParams(
+        order,
+        reason,
+        this.getParamContext()
+      );
       log.warn("转单参数", params);
 
       const apiMethod = this.api[this.config.api.transferOrder];

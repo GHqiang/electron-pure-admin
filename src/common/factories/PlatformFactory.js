@@ -13,6 +13,7 @@ import PiaoShengAdapter from "../platform/adapters/PiaoShengAdapter.js";
 import ShengAdapter from "../platform/adapters/ShengAdapter.js";
 // import ShangzhanAdapter from "../platform/adapters/ShangzhanAdapter.js";
 import Logger from "../logger.js";
+import { createAccountView } from "../core/platformAccounts/requestContext.js";
 import {
   getPlatformConfig,
   getAllPlatformNames
@@ -67,10 +68,11 @@ class PlatformFactory {
    * @param {Logger} logger - 日志实例（可选）
    * @returns {BasePlatformAdapter} 适配器实例
    */
-  create(platName, logger = null) {
+  create(platName, logger = null, accountId = "") {
+    const cacheKey = accountId ? `${platName}::${accountId}` : platName;
     // 检查缓存
-    if (this.adapters.has(platName)) {
-      return this.adapters.get(platName);
+    if (this.adapters.has(cacheKey)) {
+      return this.adapters.get(cacheKey);
     }
 
     // 检查平台配置是否存在
@@ -88,11 +90,14 @@ class PlatformFactory {
     // 创建实例
     const loggerInstance = logger || new Logger({ logType: 1 });
     const adapter = new AdapterClass(loggerInstance);
+    const finalAdapter = accountId
+      ? createAccountView(adapter, accountId)
+      : adapter;
 
     // 缓存实例
-    this.adapters.set(platName, adapter);
+    this.adapters.set(cacheKey, finalAdapter);
 
-    return adapter;
+    return finalAdapter;
   }
 
   /**
@@ -101,9 +106,9 @@ class PlatformFactory {
    * @param {Logger} logger - 日志实例（可选）
    * @returns {BasePlatformAdapter|null} 适配器实例
    */
-  get(platName, logger = null) {
+  get(platName, logger = null, accountId = "") {
     try {
-      return this.create(platName, logger);
+      return this.create(platName, logger, accountId);
     } catch (error) {
       console.error(`获取平台适配器失败: ${platName}`, error);
       return null;
@@ -133,7 +138,11 @@ class PlatformFactory {
    */
   clearCache(platName = null) {
     if (platName) {
-      this.adapters.delete(platName);
+      [...this.adapters.keys()]
+        .filter(
+          key => key === platName || key.startsWith(`${platName}::`)
+        )
+        .forEach(key => this.adapters.delete(key));
     } else {
       this.adapters.clear();
     }

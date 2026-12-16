@@ -221,6 +221,7 @@ export default class MahuaAdapter extends BasePlatformAdapter {
       url: "https://openapi.quanma51.com/api/user-server/user/common/img/uploadAndIdentify",
       params: {},
       plat_name: "mahua",
+      platformAccountId: this.platformAccountId,
       logger: log
     });
     if (!fileUrl) {

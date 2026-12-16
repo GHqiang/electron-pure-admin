@@ -219,6 +219,7 @@ export default class PiaoShengAdapter extends BasePlatformAdapter {
       url: "https://openapi.piaosheng.top/api/user-server/user/common/img/uploadAndIdentify",
       params: {},
       plat_name: "piaosheng",
+      platformAccountId: this.platformAccountId,
       logger: log
     });
     if (!fileUrl) {
