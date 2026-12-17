@@ -1,3 +1,4 @@
+import { dualRun } from "../../core/dualPolicy";
 // 芒果平台适配器
 // 实现芒果平台特定的API调用和参数转换逻辑
 
@@ -56,10 +57,14 @@ export default class MangguoAdapter extends BasePlatformAdapter {
           page, // page 由翻页循环控制，覆盖外部传入
           page_size: PAGE_SIZE
         });
+        if (dualRun && !Array.isArray(res?.data?.list)) throw new Error("芒果报价列表无效");
         const list = res?.data?.list || [];
         count = res?.data?.count ?? count;
 
-        allOrders.push(...list);
+        if (dualRun) {
+          const pulledAt = Date.now();
+          allOrders.push(...list.map(row => ({ ...row, _quotePulledAt: pulledAt })));
+        } else allOrders.push(...list);
         console.log(
           `[mangguo] 翻页 page=${page}/${MAX_PAGE} 本页${list.length}条 累计${allOrders.length}条 count=${count}`
         );
@@ -82,7 +87,7 @@ export default class MangguoAdapter extends BasePlatformAdapter {
           pulled: allOrders.length,
           count
         });
-        if (this.__pullOwnerWrapped && !allOrders.length) throw error;
+        if (dualRun || (this.__pullOwnerWrapped && !allOrders.length)) throw error;
         break;
       }
     }
@@ -102,6 +107,7 @@ export default class MangguoAdapter extends BasePlatformAdapter {
         order_type: "1",
         ...params
       });
+      if (dualRun && !Array.isArray(res?.data?.list)) throw new Error("芒果待出票列表无效");
       return res?.data?.list || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });

@@ -1,37 +1,37 @@
 [
   {
-    "scopeType": "global",
-    "scopeKey": "",
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
     "configKey": "platform.mayi.quotePullAccounts",
     "value": "[9]"
   },
   {
-    "scopeType": "global",
-    "scopeKey": "",
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
     "configKey": "platform.mayi.ticketPullAccounts",
     "value": "[9,10]"
   },
   {
-    "scopeType": "global",
-    "scopeKey": "",
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
     "configKey": "platform.mayi.quoteAccounts",
     "value": "[9,10]"
   },
   {
-    "scopeType": "global",
-    "scopeKey": "",
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
     "configKey": "platform.mangguo.quotePullAccounts",
     "value": "[9]"
   },
   {
-    "scopeType": "global",
-    "scopeKey": "",
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
     "configKey": "platform.mangguo.ticketPullAccounts",
     "value": "[9,10]"
   },
   {
-    "scopeType": "global",
-    "scopeKey": "",
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
     "configKey": "platform.mangguo.quoteAccounts",
     "value": "[9,10]"
   },
@@ -130,5 +130,41 @@
     "scopeKey": "REPLACE_DEVICE_B",
     "configKey": "pullOwnerMode",
     "value": "on"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "platform.mayi.quotePullAccounts",
+    "value": "[9]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "platform.mayi.ticketPullAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "platform.mayi.quoteAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "platform.mangguo.quotePullAccounts",
+    "value": "[9]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "platform.mangguo.ticketPullAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "platform.mangguo.quoteAccounts",
+    "value": "[9,10]"
   }
 ]

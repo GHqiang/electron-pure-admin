@@ -143,7 +143,7 @@ export default class BaseOrderFetcher {
       if (
         !order?.isAgain &&
         window.__ackConfirmedOrders?.has(
-          `${order?.appName}_${order?.order_number}`
+          dualRun ? `${order?.appName}_${order?.plat_name}_${order?.order_number}` : `${order?.appName}_${order?.order_number}`
         )
       ) {
         return;
@@ -266,7 +266,7 @@ export default class BaseOrderFetcher {
         if (!window.__ackConfirmedOrders) {
           window.__ackConfirmedOrders = new Map();
         }
-        const ackConfirmedKey = `${order.appName}_${order.order_number}`;
+        const ackConfirmedKey = dualRun ? `${order.appName}_${order.plat_name}_${order.order_number}` : `${order.appName}_${order.order_number}`;
         // 重新出票(isAgain)不拦截，必须允许再次发送
         if (
           !order.isAgain &&
@@ -285,12 +285,12 @@ export default class BaseOrderFetcher {
           }
         } else {
           // ACK确认机制：监听出票队列的确认回复，5秒超时则告警
-          const ackEventName = `newOrderAck_${order.appName}_${order.order_number}`;
+          const ackEventName = "newOrderAck_" + ackConfirmedKey;
           let ackReceived = false;
 
           const handleAck = ackEvent => {
             ackReceived = true;
-            window.__ackConfirmedOrders.set(ackConfirmedKey, Date.now());
+            if (!dualRun) window.__ackConfirmedOrders.set(ackConfirmedKey, Date.now());
             // 定期清理过期记录（超过30分钟的清除）；同步清空跳过日志去重集合防膨胀
             if (!window.__ackCleanupTimer) {
               window.__ackCleanupTimer = setInterval(

@@ -470,6 +470,9 @@ const getCinemaFlagDetail = (
   }
   // 待出票队列调用时跳过系列禁用检查、登录信息检查和影院禁用检查，直接返回影院标识
   if (isTicketQueue) {
+    if (loginCheck && !loginCheck(app_name)) {
+      return { app_name, reason: "not_login", detail: { source: "login_policy" }, code_matched: codeMatched };
+    }
     return { app_name, reason: "", detail: {}, code_matched: codeMatched };
   }
 

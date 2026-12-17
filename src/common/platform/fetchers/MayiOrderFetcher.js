@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { ticketLoginCheck } from "@/common/core/loginMapping";
 // 蚂蚁平台订单获取
 // 继承BaseOrderFetcher，实现蚂蚁平台特定的订单获取逻辑
@@ -34,10 +35,11 @@ export default class MayiOrderFetcher extends BaseOrderFetcher {
    * @returns {Promise<void>}
    */
   async fetchOrders() {
+    const cycle = this.fetchCycle;
     try {
       const rawStayList = await this.mayiOrderFetch();
 
-      if (!rawStayList?.length) return;
+      if (!rawStayList?.length || (dualRun && (!this.isRunning || cycle !== this.fetchCycle))) return;
 
       // 数据转换
       const processedList = rawStayList
@@ -81,9 +83,9 @@ export default class MayiOrderFetcher extends BaseOrderFetcher {
             plat_name: "mayi"
           };
         })
-        .filter(item => getCinemaFlag(item, true, false, ticketLoginCheck(item)))
-        .map(item => {
-          const app_name = getCinemaFlag(item, true, false, ticketLoginCheck(item));
+        .flatMap(item => {
+          const app_name = getCinemaFlag(item, true, dualRun, ticketLoginCheck(item));
+          if (!app_name) return [];
           return {
             ...item,
             app_name,
@@ -119,11 +121,14 @@ export default class MayiOrderFetcher extends BaseOrderFetcher {
 
       // 如果不是测试订单，从远端过滤已出票的订单
       if (newOrders?.length && !this.isTestOrder) {
-        const ticketList = await this.getTicketList();
+        const ticketList = dualRun
+          ? (await Promise.all(newOrders.map(item => this.getTicketList(item)))).flat()
+          : await this.getTicketList();
+        if (dualRun && (!this.isRunning || cycle !== this.fetchCycle)) return;
         const finalOrders = newOrders.filter(item => {
           const isTicket = ticketList
             .filter(itemA => itemA.app_name === item.appName)
-            .some(itemA => itemA.order_number === item.order_number);
+            .some(itemA => String(itemA.order_number) === String(item.order_number));
           return !isTicket;
         });
 
@@ -173,7 +178,7 @@ export default class MayiOrderFetcher extends BaseOrderFetcher {
       );
 
       // 记录平台订单
-      this.recordPlatformOrders(filteredList);
+      if (!dualRun) this.recordPlatformOrders(filteredList);
 
       return filteredList;
     } catch (error) {
@@ -187,18 +192,21 @@ export default class MayiOrderFetcher extends BaseOrderFetcher {
    * 获取出票记录
    * @returns {Promise<Array>} 出票记录列表
    */
-  async getTicketList() {
+  async getTicketList(order) {
     try {
       const ticketRes = await svApi.queryTicketList({
         user_id: tokens.userInfo?.user_id,
         plat_name: "mayi",
+        ...(order ? { order_number: order.order_number, app_name: order.appName } : {}),
         page_num: 1,
         page_size: 30,
         isNeedTotalNum: 0,
         queryFields: "order_number,app_name"
       });
+      if (dualRun && !Array.isArray(ticketRes?.data?.ticketList)) throw new Error("出票记录未确认");
       return ticketRes.data.ticketList || [];
     } catch (error) {
+      if (dualRun) throw error;
       console.error("获取蚂蚁历史出票记录异常", error);
       this.logger.errorSave("获取蚂蚁历史出票记录异常", { error });
       return [];

@@ -1,3 +1,5 @@
+import { rendererLeases } from "./rendererLeases";
+const leases = rendererLeases();
 // 拉单 owner 本机分发 hub（T0-5）
 // 关联设计：doc/plans/2026-12-16-T0-5-拉单owner与本机分发详细设计.md
 //
@@ -359,6 +361,10 @@ const stillOwner = (plat: string) => {
 
 const refreshHeartbeat = () => {
   for (const [plat, lockDir] of owned) {
+    if (leases.expired(plat)) {
+      release(plat);
+      continue;
+    }
     const tmp = join(lockDir, `heartbeat-${randomUUID()}.tmp`);
     try {
       writeFileSync(tmp, ownerPayload(plat));
@@ -376,10 +382,11 @@ const refreshHeartbeat = () => {
   }
 };
 
-const claim = async (plat: string): Promise<boolean> => {
+const claim = async (plat: string, lease?: object): Promise<boolean> => {
   if (!validPlat(plat)) return false;
   try {
     await ensureServer();
+    if (lease && (!leases.current(plat, lease) || leases.expired(plat))) return false;
     if (!startedAt) startedAt = Date.now();
     if (stillOwner(plat)) {
       refreshHeartbeat();
@@ -398,6 +405,7 @@ const claim = async (plat: string): Promise<boolean> => {
 };
 
 const release = (plat: string) => {
+  leases.release(plat);
   const lockDir = owned.get(plat);
   if (!lockDir) return;
   try {
@@ -413,7 +421,12 @@ const release = (plat: string) => {
   console.warn(`[拉单owner] 已释放 owner：${plat}`);
 };
 
+export const releaseRendererOwners = () => {
+  for (const plat of leases.platforms()) release(plat);
+};
+
 const releaseAll = () => {
+  releaseRendererOwners();
   for (const plat of [...owned.keys()]) release(plat);
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
@@ -783,6 +796,7 @@ export const setupPullOwnerHub = (instanceId: string) => {
         mode: string;
         ownerPref?: string;
         backupPref?: string;
+        dualRun?: boolean;
       }
     ) => {
       const plat = String(params?.plat || "");
@@ -790,6 +804,7 @@ export const setupPullOwnerHub = (instanceId: string) => {
       if (mode === "off") return { role: "off" };
       if (!validPlat(plat)) return { role: "none", reason: "invalid_platform" };
 
+      const lease = params.dualRun ? leases.begin(plat) : undefined;
       const owner = readOwner(plat);
       if (isOwnerAlive(owner)) {
         if (stillOwner(plat)) {
@@ -816,7 +831,7 @@ export const setupPullOwnerHub = (instanceId: string) => {
           return { role: "none", reason: "owner_not_running" };
         }
       }
-      if (await claim(plat)) {
+      if (await claim(plat, lease)) {
         return { role: "owner", port: serverPort };
       }
       const now = readOwner(plat);

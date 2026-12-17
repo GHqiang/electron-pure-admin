@@ -1,5 +1,6 @@
 import { audit } from "../dualAudit";
-import { dualRun } from "@/common/core/dualPolicy";
+import { observePull } from "./pullHealth";
+import { dualRun, quoteDeadline } from "@/common/core/dualPolicy";
 import { assertReady, refreshRows } from "../dualRun";
 // 平台适配器"列表拉取"方法包装（T0-5 唯一改造接缝；T0-6 按账号拉单）
 // 关联设计：doc/plans/2026-12-16-T0-5-拉单owner与本机分发详细设计.md §3.2 / §3.4
@@ -247,7 +248,10 @@ const mergeTakenRecords = (plat, records, registerMeta = true) => {
     }
     if (!orderNo || !seen.has(orderNo)) {
       if (orderNo) seen.add(orderNo);
-      out.push(payload);
+      if (dualRun && plat === "mangguo" && !registerMeta) {
+        const deadline = quoteDeadline(payload, Math.min(payload._quotePulledAt ?? record.pulledAt, record.pulledAt));
+        if (deadline > Date.now()) out.push({ ...payload, offer_end_time: deadline });
+      } else out.push(payload);
     }
   });
   accountsByOrderNo.forEach((accountIds, rawOrderNo) => {
@@ -310,13 +314,18 @@ export const wrapAdapterListMethods = (adapter, platName) => {
 
   Object.keys(originals).forEach(method => {
     const original = originals[method];
-    adapter[method] = async params => {
+    const pull = async (params, guard) => {
       if (dualRun) {
         assertReady(platName);
         await refreshRows();
+        guard();
+        assertReady(platName);
       }
       const state = await ensurePullOwnerRole(platName);
-      if (dualRun) assertReady(platName);
+      if (dualRun) {
+        guard();
+        assertReady(platName);
+      }
       if (dualRun && state.mode !== "on") throw new Error("owner 未启用");
       const accounts = accountsForMethod(platName, method);
       if (!state.mode || state.mode === "off") {
@@ -341,6 +350,7 @@ export const wrapAdapterListMethods = (adapter, platName) => {
           params,
           accounts
         );
+        if (dualRun) guard();
         const sources = method === "fetchOrderList" ? undefined : new Map();
         const mergedList = mergeAccountResults(platName, results, !!sources, sources);
         if (state.role === "owner") {
@@ -374,6 +384,7 @@ export const wrapAdapterListMethods = (adapter, platName) => {
           if (!list.length) continue;
           const { routed, discarded } = routeOrders(list, platName, sources);
           if (discarded.length) recordDiscard(platName, method, discarded);
+          if (dualRun) guard();
           const published = await publishOrders({
             plat: platName,
             method,
@@ -404,6 +415,7 @@ export const wrapAdapterListMethods = (adapter, platName) => {
         if (!taken.ok) {
           if (taken.unavailable) {
             // owner 不可用：立即重新确认角色（备用 owner / auto 候选在此接管）
+            if (dualRun) guard();
             await ensurePullOwnerRole(platName, true);
           }
           throw new Error(
@@ -419,6 +431,9 @@ export const wrapAdapterListMethods = (adapter, platName) => {
         `[拉单owner] ${platName} 无可用 owner（${state.reason || "none"}），已停止拉单`
       );
     };
+    adapter[method] = params => dualRun
+      ? observePull(platName, method, guard => pull(params, guard))
+      : pull(params);
   });
 
   return adapter;

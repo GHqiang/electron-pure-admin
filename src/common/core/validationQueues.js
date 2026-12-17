@@ -1,3 +1,4 @@
+import { resetPullHealth, assertPullHealth } from "./pullOwner/pullHealth";
 import { reactive } from "vue";
 import { GET_APP_INFO } from "@/common/constant";
 import { getInstanceAppType } from "@/utils/utils";
@@ -5,7 +6,7 @@ import { runConfig } from "@/store/runConfig";
 import { offerQueueFactory, fetchOrderQueueFactory } from "@/common/factories/QueueFactory.js";
 import { getTicketQueue } from "@/common/autoTicket/comTicketHandle";
 import { clearQueueSnapshot } from "@/common/queueRestore";
-import { activeRows, assertReady, clearReadiness, identity, preflight } from "./dualRun";
+import { activeRows, assertReady, clearReadiness, identity, preflight, verifyLiveInstances } from "./dualRun";
 import { configured, dualRun, platforms, requireRun } from "./dualPolicy";
 import * as pullOwnerState from "./pullOwner/pullOwnerState";
 import { orderLogins } from "./loginMapping";
@@ -37,6 +38,7 @@ function formatLiveRoles() {
 function stopAll(failed) {
   generation++;
   clearInterval(monitor);
+  resetPullHealth();
   roleRefreshInflight = false;
   clearReadiness();
   const retry = [];
@@ -106,12 +108,14 @@ export async function startValidation(checkOnly = false) {
     const plan = tickets.concat(pulls);
     requireRun(plan.every(q => q?.start && q.stop), "队列不可用");
     const fail = () => { if (generation === current) stopAll(true); };
+    resetPullHealth(platforms);
     for (const queue of plan) {
       queues.push(queue);
       // Fetcher.start resolves only after its polling loop stops.
       Promise.resolve(queue.start()).catch(fail);
     }
     const check = () => {
+      assertPullHealth();
       for (const plat of platforms) {
         assertReady(plat);
         const state = pullOwnerState.getPullOwnerState(plat);
@@ -150,14 +154,20 @@ export async function startValidation(checkOnly = false) {
     check();
     validation.status = "运行中";
     let ticks = 0;
+    let checkingInstances = false;
     monitor = setInterval(() => {
       try {
         check();
-      } catch {
+      } catch (error) {
         fail();
+        if (String(error?.message).includes("拉单连续失败或超时")) validation.report = error.message;
         return;
       }
       ticks += 1;
+      if (ticks % 15 === 0 && !checkingInstances) {
+        checkingInstances = true;
+        verifyLiveInstances().catch(fail).finally(() => { checkingInstances = false; });
+      }
       if (ticks % 3 === 0) {
         Promise.resolve(refreshRoles()).catch(() => {});
       }

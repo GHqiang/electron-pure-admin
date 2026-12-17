@@ -159,6 +159,8 @@ const allInstances = Object.entries(policy.assignments).flatMap(([user, types]) 
       device_id,
       app_type,
       active: true,
+      heartbeatAgeMs: 0,
+      sessionUserId: Number(user),
       instance_id: `${device_id}-${app_type}`,
       config_version: 7,
       apply_result: "ok"

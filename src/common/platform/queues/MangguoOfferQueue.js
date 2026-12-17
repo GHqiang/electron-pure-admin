@@ -1,3 +1,4 @@
+import { dualRun } from "../../core/dualPolicy";
 // 芒果平台报价队列
 // 继承BaseOfferQueue，实现芒果平台特定的逻辑
 
@@ -71,7 +72,7 @@ export default class MangguoOfferQueue extends BaseOfferQueue {
           cinema_code: relation_to_cinema?.cinema_code || "", // 影院id
           order_number: order_number,
           // 转为截止时间戳，原值： 180 倒计时(单位秒)
-          offer_end_time: +new Date() + item.quote_countdown * 1000
+          offer_end_time: dualRun ? item.offer_end_time : +new Date() + item.quote_countdown * 1000
         };
       });
 

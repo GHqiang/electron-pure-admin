@@ -6,6 +6,12 @@ export const assignments = {
   10: ["ume_h5", "fenghuang_applet"]
 };
 
+export function quoteDeadline(item, pulledAt) {
+  const seconds = Number(item?.quote_countdown);
+  return Number.isFinite(pulledAt) && pulledAt > 0 && Number.isFinite(seconds) && seconds > 0
+    ? pulledAt + seconds * 1000 : 0;
+}
+
 export function requireRun(ok, reason) {
   if (!ok) throw new Error("loginPlatformMap " + reason);
 }
@@ -37,7 +43,9 @@ export function verifyInstances(data, device, user, version) {
     const group = types.map(type => {
       const matches = data.instanceList.filter(i => i.active && i.app_type === type);
       const row = matches[0];
-      requireRun(matches.length === 1 && row.device_id && row.apply_result === "ok" &&
+      requireRun(matches.length === 1 && Number.isFinite(row.heartbeatAgeMs) &&
+        row.heartbeatAgeMs >= 0 && row.heartbeatAgeMs < 120000 && String(row.sessionUserId) === account &&
+        row.device_id && row.apply_result === "ok" &&
         Number(row.config_version) === version && row.instance_id === row.device_id + "-" + type,
         "缺少唯一已生效实例 " + type);
       return row.device_id;

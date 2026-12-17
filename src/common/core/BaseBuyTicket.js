@@ -267,8 +267,9 @@ export default class BaseBuyTicket {
   async getOrderOfferRule() {
     const { app_name, order_number, plat_name, offer_order_number } =
       this.order;
+    if (dualRun) this.offerRule = null;
     // 优先复用入队阶段 lierenRuleCheck 已查到的报价记录，避免重复查询
-    if (this.order._cachedOfferRule) {
+    if (!dualRun && this.order._cachedOfferRule) {
       this.offerRule = this.order._cachedOfferRule;
       this.logger.info("复用入队阶段缓存的报价记录", {
         hasOfferRule: !!this.offerRule
@@ -278,7 +279,8 @@ export default class BaseBuyTicket {
     try {
       // 获取该订单的报价记录，按对应报价规则出票
       const offerRes = await svApi.queryOfferInfo({
-        user_id: tokens.userInfo?.user_id || tokens.userInfo?.user_id,
+        user_id: dualRun ? this.order.platform_account : tokens.userInfo?.user_id,
+        ...(dualRun ? { platform_account: this.order.platform_account } : {}),
         order_status: "1",
         app_name,
         order_number:
@@ -287,7 +289,10 @@ export default class BaseBuyTicket {
             : offer_order_number,
         plat_name
       });
-      this.offerRule = offerRes?.data?.offerInfo;
+      const row = offerRes?.data?.offerInfo;
+      const winner = String(this.order.platform_account);
+      this.offerRule = !dualRun || (["9", "10"].includes(winner) &&
+        String(row?.platform_account) === winner && String(row?.user_id) === winner) ? row : null;
     } catch (error) {
       this.logger.errorSave("获取该订单报价记录异常", { error });
     }

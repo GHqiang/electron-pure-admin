@@ -45,7 +45,7 @@ const rows=[9,10,11,12].map((id,i)=>({id,rule:2,app_name:i===3?"B":"A",mobile:"m
   link_user_id:id,session_id:"secret"+id,member_pwd:i?"password":"",is_xiaohao:i===2?1:0}));
 const instances=Object.entries(policy.assignments).flatMap(([user,types])=>types.map(app_type=>{
   const device_id=user==="9"?"A":"B";
-  return {device_id,app_type,active:true,instance_id:device_id+"-"+app_type,config_version:4,apply_result:"ok"};
+  return {device_id,app_type,heartbeatAgeMs:0,sessionUserId:Number(user),active:true,instance_id:device_id+"-"+app_type,config_version:4,apply_result:"ok"};
 }));
 beforeEach(async()=>{
   mockStore.lastPullAt=Date.now();
@@ -56,7 +56,9 @@ beforeEach(async()=>{
   await runtime.preflight();
   mockLog.length=0;
 });
-test("22 schema values and negative controls",()=>{
+test("28 schema values and negative controls",()=>{
+  expect(seed).toHaveLength(28);
+  expect(seed.filter(r=>r.configKey.startsWith("platform.") && r.scopeType!=="device")).toHaveLength(0);
   expect(seed.filter(r=>!schema.validateConfig(r).ok)).toEqual([]);
   expect(schema.validateConfig({...seed[0],value:"[]"}).ok).toBe(false);
   expect(schema.validateConfig({...seed[6],scopeType:"device",scopeKey:"A"}).ok).toBe(false);
@@ -301,4 +303,9 @@ describe("dedicated validation controls",()=>{
       expect(created.every(q=>q.stop.mock.calls.length===1)).toBe(true);
     } finally { jest.useRealTimers(); }
   });
+});
+
+test.each([{heartbeatAgeMs:120001},{heartbeatAgeMs:null},{sessionUserId:10},{sessionUserId:null}])("拒绝过期或身份不一致的心跳 %j",patch=>{
+ const instanceList=instances.map((r,i)=>i?r:{...r,...patch});
+ expect(()=>policy.verifyInstances({serverVersion:4,instanceList},"A",9,4)).toThrow();
 });

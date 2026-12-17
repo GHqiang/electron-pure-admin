@@ -1,3 +1,5 @@
+import { dualRun } from "./dualPolicy";
+import { runConfig } from "@/store/runConfig";
 // 全系列会员价取价服务与分层缓存（2026-12-15 v4 目标设计）
 //
 // 职责：只缓存/返回各系列现有口径的 real_member_price（每票真实会员价），
@@ -233,7 +235,17 @@ function fetchMemberPriceCacheConfig() {
  * - 已有缓存（含过期）：立即返回旧配置，过期后仅后台单飞刷新，报价主路径不等待字典接口；
  * - 失败后后台刷新同样受 3s 超时+单飞保护，不会打爆后端。
  */
-export async function getMemberPriceCacheConfig() {
+export async function getMemberPriceCacheConfig(ctx = {}) {
+  if (dualRun) {
+    const store = runConfig();
+    const mode = store.getString("memberPriceCacheMode", ctx);
+    if (mode !== "shadow") throw new Error("双机会员价必须使用 shadow");
+    return resolveMemberPriceCacheConfig({
+      memberPriceCacheMode: mode,
+      memberPriceCacheTtlMsByAppType: JSON.stringify({ "*": store.getString("memberPriceCacheL1TtlMs", ctx) }),
+      memberPriceCacheContextTtlMsByAppType: JSON.stringify({ "*": store.getString("memberPriceCacheL0TtlMs", ctx) })
+    });
+  }
   const now = Date.now();
   if (_dictConfigCache) {
     const age = now - _dictConfigCache.fetchedAt;
@@ -538,7 +550,7 @@ export async function getOrFetchMemberPrice(input = {}) {
   }
 
   const generation = generationOf(appName, appType);
-  const config = await getMemberPriceCacheConfig();
+  const config = await getMemberPriceCacheConfig({ appName, appType });
   if (
     generation !== generationOf(appName, appType) ||
     config.mode === "off" ||
@@ -767,7 +779,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
     }
   };
   const generation = generationOf(appName, appType);
-  const config = await getMemberPriceCacheConfig();
+  const config = await getMemberPriceCacheConfig({ appName, appType });
   if (
     generation !== generationOf(appName, appType) ||
     config.mode === "off" ||
@@ -1043,7 +1055,7 @@ const quoteContexts = new Map();
 
 function contextKey(order, price) {
   const parts = [order?.app_name || order?.appName, order?.plat_name,
-    order?.platform_account, order?.order_number];
+    dualRun ? "shared" : order?.platform_account, order?.order_number];
   if (!parts.every(Boolean) || !isPositivePrice(price)) return "";
   return hashCacheKey(JSON.stringify([...parts.map(String), Number(price)]));
 }

@@ -20,7 +20,7 @@ function verifyConfig() {
   const types = deviceTypes(store, getDeviceId(), user);
   requireRun(types.includes(getInstanceAppType()) && identity().rule &&
     store.lastApplyResult === "ok" && store.version === store.serverVersion &&
-    !store.conflicts.length && Date.now() - store.lastPullAt < 120000,
+    !store.conflicts.length && !store.rejected?.length && Date.now() - store.lastPullAt < 120000,
     "配置未同步或实例不匹配");
   for (const plat of platforms) {
     const prefix = "platform." + plat + ".";
@@ -29,7 +29,9 @@ function verifyConfig() {
       "owner 未启用");
     for (const name of ["quotePullAccounts","ticketPullAccounts","quoteAccounts"]) {
       const expected = name === "quotePullAccounts" ? [9] : [9,10];
-      requireRun(JSON.stringify(store.getJson(prefix + name)) === JSON.stringify(expected),
+      requireRun(JSON.stringify(JSON.parse(configured(store, prefix + name, getDeviceId()))) === JSON.stringify(expected) &&
+        JSON.stringify(store.getJson(prefix + name)) === JSON.stringify(expected) &&
+        !store.items.some(row => row.configKey === prefix + name && row.scopeType === "global" && row.status === 1),
         "平台账号配置不符");
     }
   }
@@ -76,6 +78,12 @@ export function refreshRows() {
   return task.promise;
 }
 
+export async function verifyLiveInstances() {
+  const { data } = await svApi.queryRunConfigInstances({});
+  verifyInstances(data, getDeviceId(), identity().user_id, runConfig().version);
+  return data;
+}
+
 export async function preflight() {
   clearReadiness();
   const before = key();
@@ -89,11 +97,18 @@ export async function preflight() {
   };
   for (const [name,value] of Object.entries(mandatory))
     requireRun(config.getString(name) === value, "安全配置不符 " + name);
-  const { data } = await svApi.queryRunConfigInstances({});
-  verifyInstances(data, getDeviceId(), identity().user_id, runConfig().version);
+  const data = await verifyLiveInstances();
   for (const row of data.instanceList.filter(r => r.active && r.app_type)) {
     for (const [user, expected] of Object.entries(assignments)) {
-      if (expected.includes(row.app_type)) deviceTypes(runConfig(), row.device_id, user);
+      if (!expected.includes(row.app_type)) continue;
+      deviceTypes(config, row.device_id, user);
+      for (const plat of platforms) {
+        for (const field of ["quotePullAccounts", "ticketPullAccounts", "quoteAccounts"]) {
+          const value = configured(config, "platform." + plat + "." + field, row.device_id);
+          requireRun(JSON.stringify(JSON.parse(value)) === (field === "quotePullAccounts" ? "[9]" : "[9,10]"),
+            "远端设备平台账号配置不符");
+        }
+      }
     }
   }
   const { ensurePullOwnerRole } = await import("./pullOwner/pullOwnerState");
@@ -122,6 +137,10 @@ export async function preflight() {
   requireRun(before === key() && activeRows().length, "预检期间配置变更或无登录");
   for (const app of new Set(activeRows().map(r => r.app_name))) {
     configured(config, "loginPlatformMap", null, app);
+    const ctx = { appName: app };
+    requireRun(["off","observe"].includes(config.getString("offerAppGateMode", ctx)) &&
+      config.getString("memberPriceCacheMode", ctx) === "shadow" &&
+      config.getString("offerTimeoutGuardMode", ctx) === "off", "安全模式不符");
   }
   ready = before;
   return result.join(" / ");

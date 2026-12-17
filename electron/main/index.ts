@@ -23,7 +23,7 @@ import {
   dialog
 } from "electron";
 // 拉单 owner 本机分发 hub（T0-5）
-import { setupPullOwnerHub, shutdownPullOwnerHub } from "./pullOwnerHub";
+import { setupPullOwnerHub, shutdownPullOwnerHub, releaseRendererOwners } from "./pullOwnerHub";
 // import axios from 'axios';
 // The built directory structure
 //
@@ -237,6 +237,12 @@ async function createWindow() {
       ]
     }
   });
+
+  win.webContents.on("render-process-gone", releaseRendererOwners);
+  win.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) releaseRendererOwners();
+  });
+  win.on("closed", releaseRendererOwners);
 
   if (process.env.VITE_DEV_SERVER_URL) {
     // electron-vite-vue#298

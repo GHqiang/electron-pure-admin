@@ -132,6 +132,23 @@ instance.interceptors.request.use(
 );
 
 // 响应拦截器
+function expireDualWindow() {
+  if (!hasAuthExpired) {
+    hasAuthExpired = true;
+    // 仅停本窗口队列、释放本窗口 owner 锁并清本窗口本地凭据，不触碰同账号其他窗口
+    cleanupCurrentWindowSession({ revokeServer: false });
+    ElMessage({
+      type: "error",
+      message: "当前窗口登录已失效，请重新登录",
+      center: true,
+      duration: 5 * 1000,
+      onClose: () => {
+        location.reload();
+      }
+    });
+  }
+}
+
 instance.interceptors.response.use(
   response => {
     // 网络观测：请求完成
@@ -167,20 +184,7 @@ instance.interceptors.response.use(
           return Promise.reject(data);
         }
         if (dualRun) {
-          if (!hasAuthExpired) {
-            hasAuthExpired = true;
-            // 仅停本窗口队列、释放本窗口 owner 锁并清本窗口本地凭据，不触碰同账号其他窗口
-            cleanupCurrentWindowSession({ revokeServer: false });
-            ElMessage({
-              type: "error",
-              message: "当前窗口登录已失效，请重新登录",
-              center: true,
-              duration: 5 * 1000,
-              onClose: () => {
-                location.reload();
-              }
-            });
-          }
+          expireDualWindow();
           return Promise.reject(data);
         }
         ElMessage({
@@ -211,6 +215,10 @@ instance.interceptors.response.use(
     // 网络观测：本次请求结束（重试会重新走 request 拦截器计数）
     if (error.config?.url) trackRequestEnd(error.config.url);
 
+    if (dualRun && response?.status === 401) {
+      if ((error.config || response.config)?.skipAuthExpired !== true) expireDualWindow();
+      return Promise.reject(error);
+    }
     // 尝试网络重试（无白名单限制，与原来 axios-retry 行为一致）
     const retryResult = await handleNetworkRetry(
       error,

@@ -19,7 +19,8 @@ import {
   logUpload
 } from "@/utils/utils";
 
-const SNAPSHOT_KEY = "runConfigSnapshot";
+const SNAPSHOT_KEY = typeof __DUAL_RUN__ !== "undefined" && __DUAL_RUN__
+  ? "dualRunConfigSnapshotV2" : "runConfigSnapshot";
 const POLL_INTERVAL_MS = 60 * 1000;
 // 单次拉取最多 500 行，被截断时继续拉，最多连续拉 MAX_PULL_ROUNDS 次
 const MAX_PULL_ROUNDS = 5;
@@ -124,6 +125,13 @@ export const runConfig = defineStore("runConfig", {
           this.serverVersion = Number(data.serverVersion || 0);
           this.rejected = data.rejected || [];
           this.conflicts = data.conflicts || [];
+          if (this.rejected.length) {
+            // 整页不生效，也不越过非法行。修正后仍从最后一次成功的游标拉取。
+            this.lastApplyResult = "rejected";
+            this.lastApplyMessage = ("拒绝下发：" + this.rejected.map(item => item.configKey).join(",")).slice(0, 200);
+            await this.ack(this.version, this.lastApplyResult, this.lastApplyMessage);
+            break;
+          }
           this.applyItems(data.items || []);
           // 必须用 nextVersion（本次实际读到的最大版本），不能用 serverVersion
           this.version = Number(data.nextVersion || this.version);
@@ -138,17 +146,9 @@ export const runConfig = defineStore("runConfig", {
           }
           this.saveSnapshot();
 
-          const rejected = this.rejected;
-          const result = rejected.length ? "rejected" : "ok";
-          const message = rejected.length
-            ? `拒绝下发：${rejected.map(item => item.configKey).join(",")}`.slice(
-                0,
-                200
-              )
-            : "";
-          this.lastApplyResult = result;
-          this.lastApplyMessage = message;
-          await this.ack(this.version, result, message);
+          this.lastApplyResult = "ok";
+          this.lastApplyMessage = "";
+          await this.ack(this.version, "ok", "");
           await this.runCommands(data.commands || []);
           if (!data.truncated) break;
         }

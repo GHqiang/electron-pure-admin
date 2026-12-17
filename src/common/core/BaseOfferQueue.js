@@ -1108,15 +1108,17 @@ export default class BaseOfferQueue {
     }
     const results = [];
     const cycle = this.fetchCycle;
-    for (const accountId of list) {
-      if (dualRun && (!this.isRunning || this.fetchCycle !== cycle)) break;
+    // 仅在同一订单的本轮报价内共享计算，凭据、提交和落库始终按账号隔离。
+    const pricing = dualRun ? { cycle } : null;
+    const attempt = async (accountId, index) => {
+      if (dualRun && (!this.isRunning || this.fetchCycle !== cycle)) return;
       const orderForAccount = { ...order, platform_account: accountId };
-      audit(orderForAccount, "quote_start", { attempt:results.length+1 });
+      audit(orderForAccount, "quote_start", { attempt:index+1 });
       let result;
       try {
-        result = await this._orderHandleForAccount(orderForAccount);
+        result = await this._orderHandleForAccount(orderForAccount, pricing);
       } finally {
-        audit(orderForAccount, "quote_result", { attempt:results.length+1,
+        audit(orderForAccount, "quote_result", { attempt:index+1,
           result:result?.res ? "accepted" : "failed", err_type:Number(result?.err_type) || 0 });
       }
       recordQuoteOutcome({
@@ -1126,7 +1128,12 @@ export default class BaseOfferQueue {
         accountId,
         ok: !!result?.res
       });
-      results.push(result);
+      return result;
+    };
+    if (dualRun) {
+      results.push(...await Promise.all(list.map(attempt)));
+    } else {
+      for (const id of list) results.push(await attempt(id, results.length));
     }
     return results.find(item => item?.res) || results[results.length - 1];
   }
@@ -1136,7 +1143,7 @@ export default class BaseOfferQueue {
    * @param {Object} order - 已带 platform_account 的订单副本
    * @returns {Promise<Object>} 处理结果
    */
-  async _orderHandleForAccount(order) {
+  async _orderHandleForAccount(order, pricing) {
     const logger = new Logger({ logType: 1 });
     let gateLease = null;
     let pendingOffer;
@@ -1386,6 +1393,7 @@ export default class BaseOfferQueue {
             };
           } else {
             pendingOffer = this.singleOffer({
+              pricing,
               gateLease,
               order,
               offerList: [], // 动态调价暂时不用先传空
@@ -1552,6 +1560,7 @@ export default class BaseOfferQueue {
   }
 
   async _singleOffer({
+    pricing,
     gateLease,
     order,
     offerList = [],
@@ -1583,30 +1592,33 @@ export default class BaseOfferQueue {
         plat_name: order.plat_name
       });
       // 获取报价价格
-      const offerExample = getOfferPriceFun({
-        appFlag: order.app_name,
-        plat_name: this.platName,
-        isTestOrder: this.isTestOrder
-      });
+      const calculate = async () => {
+        const offerExample = getOfferPriceFun({
+          appFlag: order.app_name,
+          plat_name: this.platName,
+          isTestOrder: this.isTestOrder
+        });
 
-      if (!offerExample) {
-        console.error("获取报价实例失败");
-        return;
-      }
+        if (!offerExample) {
+          console.error("获取报价实例失败");
+          return;
+        }
 
-      result = await offerExample.getEndOfferPrice({
-        gateLease,
-        order,
-        offerList,
-        deadlineAt,
-        priceDeadlineAt,
-        timeoutFlag,
-        timeoutGuardEnabled,
-        queueWaitMs,
-        gateWaitMs,
-        gateMode,
-        gateStartedAt
-      });
+        return offerExample.getEndOfferPrice({
+          gateLease,
+          order,
+          offerList,
+          deadlineAt,
+          priceDeadlineAt,
+          timeoutFlag,
+          timeoutGuardEnabled,
+          queueWaitMs,
+          gateWaitMs,
+          gateMode,
+          gateStartedAt
+        });
+      };
+      result = await (pricing ? (pricing.base ||= calculate()) : calculate());
 
       // 超时守卫在 getEndOfferPrice 阶段内主动拦截：保留拦截标记与阶段供监控聚合
       if (result?.guardIntercepted) {
@@ -1688,11 +1700,9 @@ export default class BaseOfferQueue {
       }
 
       // 动态调价处理
-      const finalPrice = await dynamicPrice({
-        order,
-        offerRule,
-        logger: log
-      });
+      const adjust = () => dynamicPrice({ order, offerRule, logger: log });
+      const finalPrice = await (pricing ? (pricing.adjusted ||= adjust()) : adjust());
+      if (pricing) offerRule = { ...offerRule };
       offerRule.offer_end_amount = finalPrice;
 
       // 按平台配置决定是否需要获取规则ID
@@ -1746,6 +1756,9 @@ export default class BaseOfferQueue {
       // 若已过期则放弃提交，避免平台返回超时失败浪费调用
       const skipDeadlineCheck = this._shouldSkipOfferEndTimeCheck();
       const minOfferHandleEndTime = dictStore.dictInfo.minOfferHandleEndTime;
+      if (dualRun && this.platName === "mangguo" && !(order.offer_end_time > Date.now())) {
+        return { offerRule, err_msg: "芒果报价倒计时已过期" };
+      }
       if (
         !skipDeadlineCheck &&
         order.offer_end_time &&
@@ -1773,6 +1786,10 @@ export default class BaseOfferQueue {
           offerParams || {};
         log.infoSave("测试单不提交报价", logParams);
         return { res: { msg: "测试单暂不报价" }, offerRule };
+      }
+      if (pricing) assertReady(this.platName, order.app_name);
+      if (pricing && (!this.isRunning || pricing.cycle !== this.fetchCycle)) {
+        return { offerRule, err_msg: "报价队列已暂停" };
       }
       checkLoginAccess(order, offerRule);
       let res;
@@ -2102,6 +2119,7 @@ export default class BaseOfferQueue {
         const unknownPlatformAccount = isUnknownPlatformAccountColumnError(error);
         const unknownWallet = isUnknownWalletRecordColumnError(error);
         let stripped = false;
+        if (dualRun && unknownPlatformAccount) throw error;
         if (unknownPlatformAccount && "platform_account" in fallbackInfo) {
           delete fallbackInfo.platform_account;
           stripped = true;

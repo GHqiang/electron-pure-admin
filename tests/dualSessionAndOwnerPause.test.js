@@ -232,7 +232,7 @@ describe("R4 客户端多会话登录、单会话登出与 401 窗口隔离", ()
     global.__DUAL_RUN__ = true;
 
     let reqInterceptor;
-    let resFulfilled;
+    let resFulfilled, resRejected;
     const mockCleanup = jest.fn(async () => {});
     const mockElMessage = jest.fn();
     mockElMessage.error = jest.fn();
@@ -248,7 +248,8 @@ describe("R4 客户端多会话登录、单会话登出与 401 窗口隔离", ()
               }
             },
             response: {
-              use: fn => {
+              use: (fn, reject) => {
+                resRejected = reject;
                 resFulfilled = fn;
               }
             }
@@ -305,6 +306,11 @@ describe("R4 客户端多会话登录、单会话登出与 401 窗口隔离", ()
     expect(mockCleanup).not.toHaveBeenCalled();
     expect(mockElMessage).not.toHaveBeenCalled();
 
+    const http401 = { response: { status: 401 }, config: { url: "/svpi/users/me" } };
+    await expect(resRejected({ ...http401, config: { skipAuthExpired: true } })).rejects.toBeDefined();
+    expect(mockCleanup).not.toHaveBeenCalled();
+    await expect(resRejected(http401)).rejects.toBe(http401);
+    expect(mockCleanup).toHaveBeenCalledTimes(1);
     // 3. 并发两个受保护接口同时返回 401：仅触发一次当前窗口本地清理（revokeServer=false），绝不重复弹窗
     await expect(
       resFulfilled({

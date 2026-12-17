@@ -194,7 +194,8 @@ export default class BaseTicketQueue {
 
     // ACK 必须在重复检查之前发送：即使订单被拦截不重复出票，
     // 也要告知消息发送方"已收到"，避免 BaseOrderFetcher 超时告警
-    const ackEventName = `newOrderAck_${this.appFlag}_${order.order_number}`;
+    const ackKey = dualRun ? `${this.appFlag}_${order.plat_name}_${order.order_number}` : `${this.appFlag}_${order.order_number}`;
+    const ackEventName = "newOrderAck_" + ackKey;
     const ackEvent = new CustomEvent(ackEventName, {
       detail: {
         appFlag: this.appFlag,
@@ -290,6 +291,8 @@ export default class BaseTicketQueue {
     // 入队前打戳，用于计算队列等待耗时
     order._ticketEnqueueAt = Date.now();
     this.queue.push(order);
+    // 专包收件回执只用于停止超时告警，真正入队后才写入本窗口去重标记。
+    if (dualRun && !isAgain) window.__ackConfirmedOrders?.set(ackKey, Date.now());
 
     // 调度诊断：让排查时能看到"本单前面排了几单、调度器是否在跑"
     this.logger.infoSave("出票订单入队-调度诊断", {
@@ -670,7 +673,8 @@ export default class BaseTicketQueue {
       if (order) {
         const logger = new Logger({ logType: 3 });
 
-        if (!order.isAgain && this.prevOrderNumber === order.order_number) {
+        const executionKey = dualRun ? order.plat_name + "_" + order.order_number : order.order_number;
+        if (!order.isAgain && this.prevOrderNumber === executionKey) {
           logger.init(order);
           // 2026-08-21：同 handleNewOrder 修复——判定完成前写日志会误入 L1
           logger.warnSave("当前订单重复执行,直接执行下个", {
@@ -683,9 +687,11 @@ export default class BaseTicketQueue {
           }
         } else {
           logger.init(order);
+          if (dualRun) this.preparing = order;
           if (!this.isTestOrder && order.plat_name) {
             try {
               const ready = await loadTicketAccounts(order.plat_name, [order.platform_account]);
+              if (dualRun && (!this.isStart || cycle !== this.ticketCycle)) return;
               if (!ready.length) {
                 this.reportOwnershipAmbiguous(order, { reason: "ticket_credentials_missing" });
                 continue;
@@ -709,8 +715,11 @@ export default class BaseTicketQueue {
             }
             try {
               gateLease = await enterAppGate(this.appFlag, "ticket", order);
+              if (dualRun && (!this.isStart || cycle !== this.ticketCycle)) return;
               gateScopeForLog = gateLease;
             } catch (error) {
+              if (dualRun && (!this.isStart || cycle !== this.ticketCycle)) return;
+              this.preparing = null;
               const errMsg = error.message + "，未执行出票，请人工处理";
               logger.errorSave(errMsg, {
                 reason: error.code,
@@ -744,6 +753,7 @@ export default class BaseTicketQueue {
               }
             }
             if (dualRun && (!this.isStart || cycle !== this.ticketCycle)) return;
+            this.preparing = null;
             res = await this.orderHandle(order, logger, gateLease);
             // 出票绕过也必须先失效。普通失败无需占用通道等待记录。
             const success = !this.isTestOrder && !!res?.submitRes;
@@ -754,7 +764,7 @@ export default class BaseTicketQueue {
               gateLease = null;
             }
             const ticketHandleDurationMs = Date.now() - orderHandleStartAt;
-            this.prevOrderNumber = order.order_number;
+            if (!dualRun || cycle === this.ticketCycle) this.prevOrderNumber = executionKey;
 
             logger.infoSave(
               `单个订单自动出票结束，状态-${res?.submitRes ? "成功" : "失败"}`,
@@ -1172,6 +1182,19 @@ export default class BaseTicketQueue {
    * 停止队列运行
    */
   stop() {
+    if (dualRun) {
+      // 仅允许平台重新派送尚未进入 orderHandle 的普通单。换座和在途单继续受保护。
+      for (const order of [...this.queue, this.preparing]) {
+        if (!order || order.isAgain) continue;
+        const key = order.plat_name + "_" + order.order_number;
+        this.handledOrders.delete(key);
+        getGlobalMap().delete(getGlobalOrderKey(this.appFlag, order));
+        window.__ackConfirmedOrders?.delete(this.appFlag + "_" + key);
+      }
+      this.preparing = null;
+      this.queue = [];
+      this.ticketCycle = null;
+    }
     this.isRunning = false;
     this.isStart = false;
     this.logger.warn("自动出票队列停止");

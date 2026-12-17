@@ -40,6 +40,7 @@ export default class MayiAdapter extends BasePlatformAdapter {
   async fetchOrderList(params = {}) {
     try {
       const res = await this.api.queryStayOfferList(params);
+      if (dualRun && !Array.isArray(res?.data)) throw new Error("蚂蚁报价列表无效");
       const list = res?.data || [];
       console.log("蚂蚁获取待报价列表返回", list);
       return list;
@@ -61,6 +62,7 @@ export default class MayiAdapter extends BasePlatformAdapter {
   async fetchTicketOrderList(params = {}) {
     try {
       const res = await this.api.stayTicketingList(params);
+      if (dualRun && !Array.isArray(res?.data)) throw new Error("蚂蚁待出票列表无效");
       return res?.data || [];
     } catch (error) {
       this.logger.errorSave("获取待出票订单列表异常", { error });
