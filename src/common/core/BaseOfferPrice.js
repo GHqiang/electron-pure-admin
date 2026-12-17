@@ -17,7 +17,8 @@ import md5 from "@/utils/md5";
 import {
   getMemberPriceCacheConfig,
   getOrFetchMemberPrice,
-  getOrFetchMovieInfoContext
+  getOrFetchMovieInfoContext,
+  rememberQuoteContext
 } from "@/common/core/memberPriceService";
 import { enqueueMemberPriceQuoteMetric } from "@/common/core/memberPriceMetrics";
 import { getOfferMetricRuntimeMeta } from "@/common/core/offerMetricRuntime";
@@ -616,6 +617,7 @@ export default class BaseOfferPrice {
     sessionId,
     cardParam = "",
     areaInfo = "",
+    verification,
     loader
   }) {
     const metric = this._memberPriceQuoteMetric;
@@ -623,7 +625,8 @@ export default class BaseOfferPrice {
       metric.pricePolicy = String(pricePolicy ?? "");
       metric.cardParamHash = metricHash(cardParam);
     }
-    return await getOrFetchMemberPrice({
+    const price = await getOrFetchMemberPrice({
+      verification,
       appType: this.getMemberPriceAppType(),
       appName: this.appFlag,
       order,
@@ -667,6 +670,20 @@ export default class BaseOfferPrice {
       },
       logger: this.logger
     });
+    if (verification) {
+      try {
+        rememberQuoteContext(order, price, {
+          ...verification,
+          sessionId: verification.sessionId ?? sessionId,
+          ticketNum: order.ticket_num,
+          cardId: cardParam || "no-card-param",
+          pricePolicy
+        });
+      } catch (error) {
+        console.warn("报价上下文摘要生成失败，跳过后续价格核对");
+      }
+    }
+    return price;
   }
 
   /**

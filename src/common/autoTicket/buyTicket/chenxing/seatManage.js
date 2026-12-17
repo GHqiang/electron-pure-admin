@@ -83,6 +83,7 @@ export default class SeatManage {
 
       return {
         seatCodes: targetSeats.map(item => item.seatCode),
+        ticketAreas: targetSeats.map(item => item.areaId),
         discountList,
         areaInfoList,
         cinemaPlanDto

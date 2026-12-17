@@ -203,7 +203,12 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
         privilegeTags
       });
       // maxSeatPrice: 最高座位价*座位数 || 优惠后真实支付总价
+      const verification = {
+        cinemaId: movieInfo.cinemaLinkId, scheduleId: movieInfo.scheduleId,
+        areaNo: movieInfo.quoteArea
+      };
       const real_member_price = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: "",
@@ -944,6 +949,8 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
       });
       // 赋值到this上是为了其它地方好用
       this.cardList = cardList || [];
+      const quoteArea = seatIds.length === Number(ticket_num) && new Set(seatIds.map(s => s.areaId)).size === 1
+        ? seatIds[0]?.areaId : null;
       seatIds = seatIds.map(item => item.seatId);
       // 从这里获取真实会员价
       const orderInfoRes = await this.getOptimalCardQuanCompose({
@@ -980,6 +987,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
         ...targetShow,
         cinemaLinkId,
         filmId,
+        quoteArea,
         maxSeatPrice
       };
       this.cinemaInfo = result; // 供 buildSuccessResponse 透传，写入 third_party_ids（跨订单复用）

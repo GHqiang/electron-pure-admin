@@ -694,7 +694,11 @@ class getLmaOfferPrice extends BaseOfferPrice {
       member_price = member_price?.replace("￥", "");
       nonmember_price = nonmember_price?.replace("￥", "");
 
+      const verification = {
+        cinemaId: cinema_id, scheduleId: show_id
+      };
       const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: "",
@@ -743,6 +747,7 @@ class getLmaOfferPrice extends BaseOfferPrice {
                 member_price,
                 bigPrice
               });
+              verification.areaNo = pricedAreas[0]?.price_type;
               price = Math.max(price, Number(bigPrice));
             } else {
               // 无有效价格分区（疑似 LMA 限流降级/未登录降级返回默认标签），不报价并通知开发排查

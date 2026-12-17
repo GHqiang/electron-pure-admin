@@ -94,6 +94,7 @@ handleNewOrder → startProcessingQueue → 申请或合法绕过 gate → 复�
       ③ checkOfferRuleRes()        — 校验规则存在、未撤回(rule_status!=="3")、非"金保价"特殊值
       ④ platManage.unlockSeatByPlat() — 按 plat_name 调用对应平台的解锁接口；失败走 transferOrder() 转单
       ⑤ oneClickBuyTicket(item)    — 子类（各影院系列）实现的核心出票：选座→锁座→下单→支付→取票码
+         在已有实时算价或建单返回后，先核对逐座实付，缺失则用总价。仅同上下文 diff 独立失效，核对不影响支付决策。
       ⑥ 等待本单支付后卡券更新结算，返回 { profit, qrcode, submitRes, quan_code, card_id, cardNum, offerRule }
          或失败: undefined 或 { offerRule, transferParams }
 成功 → 按 app_name 失效 → 等待 saveTicketRecord → 标记 ticketed → 释放已有租约
@@ -136,6 +137,7 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
+- [T1-4 八系列出票核对](../changes/2026-12-17-T1-4-八系列出票核对.md)
 - [T1-3 出票成功失效前置](../changes/2026-12-17-T1-3-出票成功失效前置.md)
 - `2026-12-08-技术债批量修复-C8-A4-A2-P1.md` — 金逸重试白名单真正生效（含重试不换号/不重复拼域名）、字典兜底值对齐生产并告警、调度扫描方案C、影划算确认接单重试与查询失败区分
 - `2026-12-07-影片全局屏蔽补强.md` — 屏蔽匹配口径改为影片通用匹配（nameSpecialHandle/名称映射/版本后缀）、已入队订单即时生效、独立 err_type=20

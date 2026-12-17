@@ -17,6 +17,7 @@
  *
  * @module lma/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   mockDelay,
   formatErrInfo,
@@ -658,6 +659,14 @@ export default class LmaBuyTicket extends BaseBuyTicket {
 
       this.logger.infoSave("计算订单价格返回", { priceRes });
       let paymentAmount = Number(priceInfo.price_str?.replace("￥", "") || 0);
+      verifyTicketSettlement(this, () => ({
+        appType: "lma_applet",
+        cinemaId: cinema_id, scheduleId: show_id,
+        sessionId: this.currentParamsList[this.currentParamsInx]?.lmaToken,
+        areas: seat_arr?.map(s => s.price_type),
+        response: priceInfo, total: paymentAmount,
+        eligible: !!card_id && (!quan_code || quan_code === "[]")
+      }));
       let quan_fee = offerRule.quan_fee || 0;
       quan_fee = Number(quan_fee);
       let quan_fee_total = (quan_fee * 1000 * ticket_num) / 1000;

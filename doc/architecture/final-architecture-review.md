@@ -153,7 +153,7 @@
   - sessionId、显式卡参数等进入 key；会员价统计；
 - 8 个系列 `offerManage` 已接入会员价缓存；
 - `memberPriceMetrics` 批量上报 `/svpi/offerMetric/add`，后端已有 `offer_metric_quote`、`offer_metric_price_verify` 等表；
-- 金逸 `buyTicket` 已调用 `verifyMemberPriceAtTicket`；
+- 八系列通过 verifyTicketSettlement 统一调用 `verifyMemberPriceAtTicket`；
 - `BaseTicketQueue` 在出票成功记录保存前调用 `invalidateTicketPrices` 清对应影院缓存；
 - `offerAppGate.js` 已存在，当前 key 使用 `appName`，支持 off/observe/on、并发上限、等待队列、出票优先；
 - `BaseOfferQueue` 的超时配置字符串数值化问题已经修复（之前导致毫秒级“订单报价处理超时”的回归）。
@@ -199,7 +199,7 @@
 |---|---|---|---|
 | P0-1 | 应用级串行通道未启用且覆盖范围待审计 | 当前 `offerAppGate.js` 已按 `appName` 建 key（方向正确）；`offerAppGateMode=off`；仅包住队列 `orderHandle`，需审计手工/锁座/异步入口 | 保持 **app_name gate**，每个 app_name 并发=1；不使用 app_type 系列级限制；覆盖同一 app_name 下报价/锁座/提交/出票全流程；先 observe → on |
 | P0-2 | 出票成功清缓存晚于 gate 释放 | T1-3 已离线修复，合法绕过也先失效再写记录 | 真实额度与写入顺序待验 |
-| P0-3 | 全系列出票核对缺失 | 仅金逸调用 `verifyMemberPriceAtTicket`；其他 7 个系列没有 | 8 个系列接入同上下文实时真实会员价核对；**发现 diff 仅记录告警，不阻断、不重取**（已确认）；优先按座位实付明细核对（见 4.8） |
+| P0-3 | 全系列出票核对缺失 | T1-4 八系列已离线接入，明细覆盖率与落库待验 | 8 个系列接入同上下文实时真实会员价核对；**发现 diff 仅记录告警，不阻断、不重取**（已确认）；优先按座位实付明细核对（见 4.8） |
 | P0-4 | 缺少平台拉单/报价账号配置 | 没有按平台配置报价拉单账号、待出票拉单账号、报价账号的机制 | 在配置中心（服务端 + 客户端界面，见第 9 节）维护 `quotePullAccounts`（本期 1 个）/ `ticketPullAccounts`（2 个都拉）/ `quoteAccounts`（2 个都报）/ `ticketAccountRule=winner`；**待出票跨账号去重与归属判定本期必做**；报价拉单双账号合并去重后续 |
 | P0-5 | 缺少登录信息按平台配置 | 当前默认全平台可用，但没有可配置的 app_name/platform → login/card 映射 | 在配置中心维护 `loginPlatformMap`，默认 `*` 全可用；可按 app_name + platform 限定；本阶段不需要用它解决同 app_name 并发 |
 | P0-6 | 名额型优惠缓存边界与兜底 | 会员卡限票数优惠的名额随出票消耗；`ticket_num` 进 key 解决不了剩余名额变化；人工/异常出票会绕过自动失效 | 业务确认基本无外部消耗 → 可缓存最终价，但必须实现：出票成功 gate 内失效 + **出票记录页“一键清除该影院缓存”按钮** + 接管冷启动；会员日名额规则未确认 → 该类不缓存最终价；全系列核对 |
@@ -466,22 +466,18 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 - `memberPriceRule=2`（最多座位价）当前绕过缓存；
 - 金逸最高价分区价与实际出票座位分区可能不同，出票核对应记录 `context_changed`，不能误判缓存 diff。
 
-### 4.8 全系列出票价格核对（待实施）
+### 4.8 全系列出票价格核对（T1-4 已离线验证）
 
 - 参与系列（8 个）：`wanda / ume / h5ume / chenxing / fenghuang / sfc / lma / jinyi`；
-- 目前只有 `jinyi/buyTicket.js` 调用 `verifyMemberPriceAtTicket`；
+- 八系列在已有算价或建单结果处核对一次，复用本单登录与 gate 决策。详见[详细设计](../plans/2026-12-17-T1-4-八系列出票核对.md)。
 - 每个系列需要提供**同上下文的实时真实会员价读取**（不走缓存）：
   - 上下文：影院/场次/分区/票数/登录/session/card/pricePolicy；
   - 结果分类：`same / diff / context_changed / skipped`；
 - **已确认：发现 diff 只记录告警，不阻断、不重新取价、不重报**；先埋点积累样本，后续再评估是否需要阻断；
 - 提交前/提交后同上下文确认的 diff 均告警 + 清本机缓存 + 留证；
-- **取真实会员价的方式（本期需确定实现口径）**：
-  - 候选 A：出票前用同一上下文（影院/场次/分区/票数/session/card/pricePolicy）调用一次实时会员价接口，与报价单价比对；
-  - 候选 B：用锁座/订单返回的实付明细（按座位单价）核对，避免“总价 ÷ 票数”的均价误判（凤凰、UME 等按票数选座的系列尤其明显）；
-  - 候选 C：支付后用订单实付金额核对（仅告警）；
-  - 建议：优先实现 B（避免均价误判），A 作为补充；`offer_metric_price_verify` 需记录所用取价方式与 diff；
+- 取价按 §9.11。seat_detail 逐座核对并记录首个差异座位的实付单价，明细不完整回退 total_fallback。缺证记 skipped，不因核对清缓存。
 - `offer_metric_price_verify` 记录核对；放量判据只看 `verify_type='shadow'` 的 diff=0，ticket 核对单独统计；
-- 核对执行路径也必须经过同一 app_name 串行 gate，避免与下一笔报价并发。
+- 核对沿用同一 app_name 出票作用域，不重复申请。offerAppGateTicketEnabled=false 时与出票一同合法绕过。
 
 ### 4.9 关键埋点缺口（待实施）
 

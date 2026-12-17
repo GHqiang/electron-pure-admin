@@ -45,7 +45,13 @@
   - 【已核实】该否定性断言已用多种方式交叉确认，结论成立：①在 `fenghuang/` 全部 6 个子模块 + `FENGHUANG_README.md` 中搜索 `remainQuanList`/`retryLockSeatWithQuanSwap`/`QUAN_USED_ERROR_KEYS`/`限流`/`熔断`/`换券`/`重新锁座` 等关键词均无命中；②按"是否引入限流韧性基础设施"反向核实：全仓搜索 `rateLimitGuard`/`showTimeCache` 的引用方，只有 `chenxing/cinemaManage.js`、`utils/http/chenxing-request.js` 及其单测命中，`fenghuang/` 下任何文件均未引入这两个模块（`fenghuang-request.js` 只用通用 `retry-helper.js` 做网络重试，不含限流识别/熔断逻辑）；③`doc/changes/2026-07-11-报价队列同系列并发控制优化方案.md` 等设计文档虽提到"凤凰查询 API 压力增大，需观察"，但均为风险观察/建议措施，并非已落地的限流熔断实现，与"未实施"结论一致。
 - 座位锁定失败重试与"辅助锁座"逻辑与辰星高度相似（代码结构几乎一致），维护时注意两个系列的改动需同步评估，避免行为分叉。
 
+## 出票价格核对
+
+凤凰以 settlement 逐座实付或 totalDiscountedPrice（分转元）核对。按报价试选座位与出票实际座位比对分区，混区或缺证跳过。 仅同上下文 diff 告警并清该影院会员价缓存，不重取、不重报、不阻断出票。
+
 ## 最近相关变更
+
+- [T1-4 八系列出票核对](../../changes/2026-12-17-T1-4-八系列出票核对.md)
 
 > 以下按时间从新到旧排列。凤凰系列在 `doc/changes/` 中没有以"凤凰"或"fenghuang"命名的专属变更记录；下列两条是内容中提及凤凰、与现状相关的条目。
 

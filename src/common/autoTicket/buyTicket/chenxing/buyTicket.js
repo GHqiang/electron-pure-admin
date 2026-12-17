@@ -17,6 +17,7 @@
  *
  * @module chenxing/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   formatErrInfo,
   sendWxPusherMessage,
@@ -209,6 +210,7 @@ class ChenxingBuyTicket extends BaseBuyTicket {
         }
         // 8-15 修复：targetSeatRes 可能为 undefined（获取座位布局异常时返回），裸访问抛 TypeError
         buyTicketInfo.targetSeatCodes = targetSeatRes?.seatCodes;
+        buyTicketInfo.ticketAreas = targetSeatRes?.ticketAreas;
         buyTicketInfo.discountList = targetSeatRes?.discountList;
         buyTicketInfo.areaInfoList = targetSeatRes?.areaInfoList;
         buyTicketInfo.cinemaPlanDto = targetSeatRes?.cinemaPlanDto;
@@ -435,6 +437,13 @@ class ChenxingBuyTicket extends BaseBuyTicket {
       )?.cardAmount;
       // 实际支付价格
       const paymentAmount = calcRes?.priceDetail?.totalRealPayAmount;
+      verifyTicketSettlement(this, () => ({
+        appType: "chenxing_applet",
+        cinemaId, scheduleId: this.api_version == "3.0C" ? featureAppNo : targetShow.sessionId,
+        sessionId: this.currentSessionId,
+        areas: this.api_version == "3.0C" ? targetSeatCodes?.map(() => "plan") : buyTicketInfo.ticketAreas,
+        response: calcRes.priceDetail, total: paymentAmount, eligible: !!card_id
+      }));
       this.logger.infoSave("实际支付价格", { paymentAmount });
       // 6、校验是否可以创建订单
       // 用券时总价为0

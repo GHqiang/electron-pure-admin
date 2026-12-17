@@ -367,6 +367,54 @@
   ],
   "relations": [
     {
+      "from": "base-offer-price",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "关联报价上下文摘要"
+    },
+    {
+      "from": "chenxing",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
+      "from": "fenghuang",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
+      "from": "wanda",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
+      "from": "sfc",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
+      "from": "lma",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
+      "from": "ume",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
+      "from": "h5ume",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "复用出票作用域核对实时会员价"
+    },
+    {
       "from": "base-ticket-queue",
       "to": "member-price-service",
       "type": "depends_on",

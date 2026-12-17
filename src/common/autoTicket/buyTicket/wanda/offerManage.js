@@ -667,7 +667,12 @@ class WandaOfferPrice extends BaseOfferPrice {
       console.log("showtimeId", showtimeId);
 
       // 3、获取座位价格（决定 basis price；L1 只缓存真实会员价，策略 2 由服务直接绕过）
+      const verification = {
+        cinemaId: cinema_id, scheduleId: showtimeId || show_id,
+        ruleId: minAddAmountRule?.id
+      };
       const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: minAddAmountRule?.memberPriceRule,
@@ -707,6 +712,8 @@ class WandaOfferPrice extends BaseOfferPrice {
               member_price,
               basePrice
             });
+            const matching = areaInfoList.filter(a => Number(a?.salesPrice) === Number(basePrice));
+            if (matching.length === 1) verification.areaNo = matching[0]?.areaId ?? basePrice;
             basePrice = Math.max(member_price || 0, basePrice);
           }
           if (!areaInfoList?.length || !seatInfo?.seatData?.length) {

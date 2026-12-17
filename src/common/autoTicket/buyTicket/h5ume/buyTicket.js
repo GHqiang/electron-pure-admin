@@ -17,6 +17,7 @@
  *
  * @module h5ume/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   formatErrInfo,
   sendWxPusherMessage,
@@ -563,6 +564,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
         }
         member_total_price = target_card_info.privilegeTotalPrice;
       }
+      const liveMemberTotal = member_total_price;
       // 如果会员价为0时，取报价记录里的真实会员价
       if (member_total_price === undefined && offerRule.offer_type != "1") {
         member_total_price =
@@ -991,6 +993,17 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
       }
 
       payAmount = Number(payAmount) / 100;
+      verifyTicketSettlement(this, () => ({
+        appType: "ume_h5",
+        cinemaId: cinemaLinkId, scheduleId,
+        sessionId: this.currentParamsList[this.currentParamsInx]?.session_id,
+        areas: seatIds?.map(s => seatList?.find(row => row.seatId === s.seatId)?.areaId),
+        response: createOrderRes,
+        alternateResponse: Number(target_card_info?.privilegeTotalPrice) === Number(liveMemberTotal)
+          ? target_card_info : null,
+        divisor: 100, total: liveMemberTotal != null ? payAmount : null,
+        eligible: !!card_id
+      }));
       // 支付前校验用券价格
       if (
         offerRule.offer_type == "1" &&

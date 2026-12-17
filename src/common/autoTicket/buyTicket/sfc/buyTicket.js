@@ -23,6 +23,7 @@
  *
  * @module sfc/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   formatErrInfo,
   sendWxPusherMessage,
@@ -161,6 +162,7 @@ class SfcBuyTicket extends BaseBuyTicket {
       order_num
     } = otherParams || {};
 
+    let ticketAreas;
     const order_number_key =
       plat_name !== "mahua" && plat_name !== "piaosheng"
         ? order_number
@@ -315,6 +317,7 @@ class SfcBuyTicket extends BaseBuyTicket {
           }
           return { transferParams: await transferWithUnlock(unlockInfo()) };
         }
+        ticketAreas = targetList.map(s => s.length > 6 ? s[s.length - 1] : null);
         seat_ids = targetList.map(s => s[0]).join(",");
       } else {
         const prevSession =
@@ -548,6 +551,11 @@ class SfcBuyTicket extends BaseBuyTicket {
       let payType = "online";
       if (priceInfo?.default_card) payType = "cardPay";
       const pay_money = Number(priceInfo.total_price || priceInfo.price || 0);
+      verifyTicketSettlement(this, () => ({
+        appType: "sfc_applet",
+        cinemaId: cinema_id, scheduleId: show_id, sessionId: session_id,
+        areas: ticketAreas, response: priceInfo, total: pay_money, eligible: !!card_id
+      }));
 
       // 使用基类通用方法校验用券价格
       // 券兑换比例 > 1 时必须传真实券码列表：useQuanOrCard 返回体没有 useQuan 字段，

@@ -446,6 +446,15 @@ function hashCacheKey(key) {
   }
 }
 
+// 辰星 sessionId 是场次号。命中时不能把另一登录的旧结果当作当前会话的取价证据。
+function restoreVerification(input, entry) {
+  const evidence = input.verification;
+  if (!evidence) return;
+  const sameLogin = !evidence.sessionId ||
+    (entry?.loginHash && entry.loginHash === hashCacheKey(evidence.sessionId));
+  evidence.areaNo = sameLogin ? entry?.areaNo : null;
+}
+
 function readCache(cache, key, ttlMs, statsPrefix) {
   const entry = cache.get(key);
   if (!entry) return { found: false, value: undefined, reason: "missing" };
@@ -641,6 +650,8 @@ export async function getOrFetchMemberPrice(input = {}) {
           createdAt: Date.now(),
           appName,
           appType,
+          areaNo: input.verification?.areaNo,
+          loginHash: hashCacheKey(input.verification?.sessionId),
           kind: "l1"
         },
         config.maxSize,
@@ -654,6 +665,7 @@ export async function getOrFetchMemberPrice(input = {}) {
   const cached = readCache(_l1Cache, key, ttlMs, "l1");
   if (cached.found) {
     _stats.l1Hits++;
+    restoreVerification(input, _l1Cache.get(key));
     notifyResult({
       source: "cache",
       hit: true,
@@ -676,7 +688,11 @@ export async function getOrFetchMemberPrice(input = {}) {
       cacheMissReason: "single_flight",
       keyHash
     });
-    return await inflight;
+    const shared = await inflight;
+    if (input.verification && generation === generationOf(appName)) {
+      restoreVerification(input, _l1Cache.get(key));
+    }
+    return shared;
   }
   const pending = Promise.resolve()
     .then(loader)
@@ -701,6 +717,8 @@ export async function getOrFetchMemberPrice(input = {}) {
             createdAt: Date.now(),
             appName,
             appType,
+            areaNo: input.verification?.areaNo,
+            loginHash: hashCacheKey(input.verification?.sessionId),
             kind: "l1"
           },
           config.maxSize,
@@ -947,7 +965,10 @@ function contextHash({ cinemaId, scheduleId, areaNo, ticketNum, sessionId, cardI
 export function rememberQuoteContext(order, price, fields) {
   const key = contextKey(order, price);
   if (!key) return;
-  const value = contextHash(fields);
+  const hash = contextHash(fields);
+  const policy = String(fields.pricePolicy ?? "");
+  const ruleId = String(fields.ruleId ?? "");
+  const value = hash ? JSON.stringify([hash, policy, ruleId]) : "";
   // 同单同价多种上下文无法唯一关联，保守跳过。
   if (quoteContexts.has(key) && quoteContexts.get(key) !== value) {
     quoteContexts.set(key, "");
@@ -960,9 +981,98 @@ export function rememberQuoteContext(order, price, fields) {
 }
 
 export function compareQuoteContext(order, price, fields) {
-  const quoted = quoteContexts.get(contextKey(order, price));
+  // 与 BaseBuyTicket.getOrderOfferRule 使用相同的报价单号。
+  const quoteOrder = ["mahua", "piaosheng"].includes(order?.plat_name)
+    ? { ...order, order_number: order.offer_order_number }
+    : order;
+  const quoted = quoteContexts.get(contextKey(quoteOrder, price));
   const actual = contextHash(fields);
-  return quoted && actual ? quoted === actual : null;
+  if (!quoted || !actual) return null;
+  const [hash, policy, ruleId] = JSON.parse(quoted);
+  if (hash !== actual) return false;
+  if (fields.ruleId && ruleId && String(fields.ruleId) !== ruleId) return false;
+  if (fields.pricePolicy != null) return String(fields.pricePolicy) === policy;
+  // 老记录未带策略时，仅同一报价规则可沿用其已记录的策略。
+  if (policy && (!ruleId || !fields.ruleId)) return null;
+  return true;
+}
+
+// 只接受结算实付字段。挂牌价、折扣额、余额和手续费不能作为座位实付。
+function readSeatPayments(rows, count, divisor) {
+  if (!Array.isArray(rows) || !rows.length || rows.length !== count) return null;
+  const ids = new Set();
+  const prices = [];
+  for (const row of rows) {
+    const id = row?.seatId ?? row?.seatCode ?? row?.seat_id ?? row?.seat_no;
+    if (id != null) {
+      if (ids.has(String(id))) return null;
+      ids.add(String(id));
+    }
+    const raw = row?.realPayAmount ?? row?.paymentAmount ?? row?.actualPayAmount ??
+      row?.payAmount ?? row?.discountedPrice ?? row?.privilegePrice ??
+      row?.real_pay_price ?? row?.pay_price ?? row?.pay_money;
+    if (!["number", "string"].includes(typeof raw) || !isPositivePrice(raw)) return null;
+    prices.push(Number(raw) / divisor);
+  }
+  return prices;
+}
+
+// 只读当前出票作用域的结算结果，不申请通道、不请求价格、不改变原业务返回值。
+export function verifyTicketSettlement(ticket, readSettlement) {
+  try {
+    const {
+      appType, cinemaId, scheduleId, sessionId, areas, cardId,
+      response, alternateResponse, total, divisor = 1, ticketNum, eligible = true
+    } = readSettlement();
+    const order = ticket.order;
+    const rule = ticket.offerRule;
+    const quoted = rule?.real_member_price;
+    const count = Number(ticketNum ?? order.ticket_num);
+    let prices = null;
+    for (const source of [response, alternateResponse]) {
+      if (!source) continue;
+      for (const rows of [
+        source.seatDetails, source.seat_details, source.seatList, source.seat_list,
+        source.ticketInfos, source.ticketList, source.ticket_list,
+        source.ticketDetails, source.ticket_details
+      ]) {
+        prices = readSeatPayments(rows, count, divisor);
+        if (prices) break;
+      }
+      if (prices) break;
+    }
+    const zone = Array.isArray(areas) && areas.length === count &&
+      new Set(areas.map(String)).size === 1 ? areas[0] : null;
+    const policy = rule?.memberPriceRule ?? rule?.member_price_rule;
+    const comparable = eligible && String(rule?.offer_type) !== "1" &&
+      ticket.appFlag === (order.app_name || order.appName) &&
+      (!rule?.platform_account || String(rule.platform_account) === String(order.platform_account));
+    const contextSame = comparable ? compareQuoteContext(order, quoted, {
+      cinemaId, scheduleId, sessionId, areaNo: zone, ticketNum: count,
+      cardId: appType === "jinyi_applet" ? cardId : "no-card-param",
+      pricePolicy: policy, ruleId: rule?.offer_rule_id
+    }) : null;
+    verifyMemberPriceAtTicket({
+      appName: ticket.appFlag,
+      appType,
+      quotedBasePrice: quoted,
+      actualTotalPrice: prices ? prices.reduce((sum, price) => sum + price, 0) : total,
+      seatPrices: prices,
+      ticketNum: count,
+      logger: ticket.logger,
+      contextSame,
+      verifyMethod: prices ? "seat_detail" : "total_fallback",
+      context: {
+        order_number: order.order_number,
+        plat_name: order.plat_name,
+        member_price_rule: policy ?? ""
+      }
+    });
+  } catch (error) {
+    safeLog(ticket.logger, "warnSave", "出票价格核对异常，继续原流程", {
+      app_name: ticket.appFlag
+    });
+  }
 }
 
 /**
@@ -974,6 +1084,7 @@ export function verifyMemberPriceAtTicket({
   appType = "",
   quotedBasePrice,
   actualTotalPrice,
+  seatPrices,
   ticketNum,
   logger,
   verifyMethod,
@@ -991,18 +1102,16 @@ export function verifyMemberPriceAtTicket({
   const method =
     String(verifyMethod || context?.verify_method || "total_fallback").trim() ||
     "total_fallback";
-  if (!Number.isFinite(quoted) || quoted <= 0) {
-    return { checked: false, reason: "no_quoted_member_price" };
-  }
+  const hasQuote = Number.isFinite(quoted) && quoted > 0;
   if (
-    !appName || changed || !confirmed ||
+    !hasQuote || !appName || changed || !confirmed ||
     !Number.isFinite(total) ||
     total <= 0 ||
-    !Number.isFinite(num) ||
+    !Number.isInteger(num) ||
     num <= 0
   ) {
     _stats.priceVerifySkipped++;
-    const reason = changed ? "context_changed" :
+    const reason = !hasQuote ? "no_quoted_member_price" : changed ? "context_changed" :
       !appName || !confirmed ? "skipped" : "no_actual_price";
     safeLog(logger, "infoSave", "出票价格核对跳过", {
       reason,
@@ -1019,10 +1128,10 @@ export function verifyMemberPriceAtTicket({
       order_number: context?.order_number || "",
       verify_type: "ticket",
       member_price_rule: context?.member_price_rule ?? "",
-      quoted_real_member_price: quoted,
+      quoted_real_member_price: hasQuote ? quoted : null,
       actual_real_member_price: null,
-      ticket_num: num,
-      result: changed ? "context_changed" : "skipped",
+      ticket_num: Number.isInteger(num) && num > 0 ? num : null,
+      result: hasQuote && changed ? "context_changed" : "skipped",
       context_same: !changed && confirmed ? 1 : 0,
       cache_invalidated: 0,
       invalidated_count: 0,
@@ -1030,7 +1139,9 @@ export function verifyMemberPriceAtTicket({
     });
     return { checked: false, reason };
   }
-  const actualBasePrice = total / num;
+  // 逐座核对，单值指标记录首个不一致座位，避免高低座位均价抵消。
+  const actualBasePrice = seatPrices?.find(price => Math.abs(quoted - price) >= 0.005)
+    ?? seatPrices?.[0] ?? total / num;
   const same = Math.abs(quoted - actualBasePrice) < 0.005;
   const logInfo = {
     ...context,

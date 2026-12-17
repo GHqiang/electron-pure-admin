@@ -45,7 +45,13 @@
 - 报价取会员价已迁移到全系列统一 `memberPriceService`（默认 `memberPriceCacheMode=off`；字典 `memberPriceCacheMode`(off/observe/shadow/on) + `memberPriceCacheAppTypes`/`memberPriceCacheApps` 两级白名单灰度）：L0 可缓存 movieInfo 上下文，L1 缓存每票真实会员价 `real_member_price`；key 必含 sessionId 与实际传给 priceCalculation 的 card_id；只在实际锁到最高价分区时写缓存；本设备出票成功按 app 失效，默认 TTL 90s。旧 `cinemaPriceCache*` 字典不再读取（旧模块保留未删）。详见 `doc/plans/2026-12-15-全系列会员价取价服务与分层缓存设计.md`。
 - 报价超时治理（字典 `offerTimeoutGuardMode=off/on`，`offerTimeoutGuardApps` 留空或 `*` 时对所有 app 生效）开启后：金逸取价预算从 orderHandle 入口起算，取价截止为总超时减 `offerSubmitReserveMs`（默认 2000ms）；每个候选座只锁一次（不再最后候选同座 trial / 二层重试），候选上限由 `jinyiSeatCandidateLimit`（默认 10、可调至 60）控制，预算耗尽记 `报价处理超时，取价预算耗尽`；出票锁座重试逻辑不变。应用级执行通道（`offerAppGateMode`）可与出票队列共用；出票首次实时算价后会核对报价会员价与实时价（`verifyMemberPriceAtTicket`，仅同上下文确认 diff 立即失效该 app 会员价缓存。不同上下文记 context_changed，混合分区或本地报价摘要缺失、歧义记 skipped，均不因核对清缓存），详见 `doc/plans/2026-12-15-报价链路超时与应用级并发治理设计.md` 与 `doc/plans/2026-12-15-全系列会员价取价服务与分层缓存设计.md`。
 
+## 出票价格核对
+
+金逸沿用首次实时算价，优先读取逐座实付，缺失时取 ticket_total_price（元）。继续核对取价卡、会话和座位分区，不额外发起算价。 仅同上下文 diff 告警并清该影院会员价缓存，不重取、不重报、不阻断出票。
+
 ## 最近相关变更
+
+- [T1-4 八系列出票核对](../../changes/2026-12-17-T1-4-八系列出票核对.md)
 
 - [T1-3 出票成功失效前置](../../changes/2026-12-17-T1-3-出票成功失效前置.md)
 

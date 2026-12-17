@@ -17,6 +17,7 @@
  *
  * @module ume/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   mockDelay,
   formatErrInfo,
@@ -875,6 +876,13 @@ export default class UmeBuyTicket extends BaseBuyTicket {
       }
 
       let paymentAmount = createOrderRes?.paymentAmount;
+      verifyTicketSettlement(this, () => ({
+        appType: "ume_applet",
+        cinemaId: cinemaLinkId, scheduleId,
+        sessionId: this.currentParamsList[this.currentParamsInx]?.session_id,
+        areas: targeSeatList?.map(s => s.areaId),
+        response: createOrderRes, total: paymentAmount, eligible: !!card_id
+      }));
       let quan_fee = offerRule.quan_fee || 0;
       quan_fee = Number(quan_fee);
       let cardNo, paymentWay;

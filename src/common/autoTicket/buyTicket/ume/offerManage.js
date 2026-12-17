@@ -634,7 +634,13 @@ class getUmeOfferPrice extends BaseOfferPrice {
         ticketMemberServiceFeeMin: "会员服务费：" + ticketMemberServiceFeeMin,
         activityPrices
       });
+      const verification = {
+        cinemaId: movieInfo.cinemaLinkId, scheduleId: movieInfo.scheduleId,
+        areaNo: minAddAmountRule?.memberPriceRule == "2" ? movieInfo.mostArea : movieInfo.maxArea,
+        ruleId: minAddAmountRule?.id
+      };
       const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: minAddAmountRule?.memberPriceRule,
@@ -1064,6 +1070,7 @@ class getUmeOfferPrice extends BaseOfferPrice {
         areaInfoList: JSON.parse(JSON.stringify(areaInfoList))
       });
       let maxSeatPrice, mostSeatPrice;
+      const zones = {};
       if (areaInfoList?.length) {
         // 座位分区从高到低排序
         let areaList = areaInfoList
@@ -1092,10 +1099,12 @@ class getUmeOfferPrice extends BaseOfferPrice {
         maxSeatPrice =
           areaList[0].settlePrice + Number(areaList[0].areaServiceFee);
         // 获取最多座位价格
-        mostSeatPrice = this.getMostSeatPrice(seat_data, areaList);
+        zones.maxArea = areaList[0]?.areaId;
+        mostSeatPrice = this.getMostSeatPrice(seat_data, areaList, zones);
       }
       const result = {
         ...targetShow,
+        ...zones,
         maxSeatPrice,
         mostSeatPrice,
         cinemaCode,
@@ -1119,7 +1128,7 @@ class getUmeOfferPrice extends BaseOfferPrice {
    * @param {Array} areaList - 分区列表
    * @returns {number} 最多座位的价格
    */
-  getMostSeatPrice(seat_data, areaList) {
+  getMostSeatPrice(seat_data, areaList, zones = {}) {
     try {
       // 参数校验
       if (!seat_data || !Array.isArray(seat_data)) {
@@ -1167,6 +1176,7 @@ class getUmeOfferPrice extends BaseOfferPrice {
         return null;
       }
 
+      zones.mostArea = areaRatioList[0].areaId;
       let mostSeatPrice =
         areaRatioList[0].settlePrice + Number(areaRatioList[0].areaServiceFee);
       return mostSeatPrice;

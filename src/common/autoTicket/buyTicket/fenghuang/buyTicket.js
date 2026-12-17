@@ -17,6 +17,7 @@
  *
  * @module fenghuang/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   formatErrInfo,
   sendWxPusherMessage,
@@ -390,6 +391,14 @@ class FenghuangBuyTicket extends BaseBuyTicket {
       }
       // 实际支付价格
       let paymentAmount = calcRes?.settlement?.totalDiscountedPrice;
+      verifyTicketSettlement(this, () => ({
+        appType: "fenghuang_applet",
+        cinemaId: cinemaLinkId, scheduleId,
+        sessionId: this.currentSessionId,
+        areas: targetSeatCodes?.map(s => s.areaId),
+        response: calcRes.settlement, divisor: 100, total: Number(paymentAmount) / 100,
+        eligible: !!canUseCardList?.length
+      }));
       // 原价
       let totalOriginalPrice = calcRes?.settlement?.totalOriginalPrice;
       // 券码不存在标识（不在可用券50个内，但是个人中心有）

@@ -245,7 +245,12 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
       );
       let fenghuangToken = useLoginList[0]?.session_id;
       // 从座位信息里获取优惠活动列表
+      const verification = {
+        cinemaId: cinemaLinkId, scheduleId,
+        ruleId: minAddAmountRule?.id
+      };
       const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: minAddAmountRule?.memberPriceRule,
@@ -303,7 +308,8 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
               areaIdSortList,
               seatData,
               movieInfo,
-              fenghuangToken
+              fenghuangToken,
+              verification
             );
             if (!seatTotalPrice) return null;
             basePrice = (seatTotalPrice * 100) / order.ticket_num / 100;
@@ -514,7 +520,8 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
     areaInfoList,
     seat_data,
     movieInfo,
-    fenghuangToken
+    fenghuangToken,
+    verification
   ) {
     try {
       let seatInfo = [];
@@ -551,6 +558,9 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
           seat_data
         });
         return;
+      }
+      if (verification && new Set(seatInfo.map(s => s.areaId)).size === 1) {
+        verification.areaNo = seatInfo[0]?.areaId;
       }
       this.logger.infoSave("获取座位价格前获取座位完成:", { seatInfo });
       // 座位支付总价格

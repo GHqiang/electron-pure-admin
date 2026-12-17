@@ -8,6 +8,7 @@
  *
  * @module wanda/buyTicket
  */
+import { verifyTicketSettlement } from "@/common/core/memberPriceService";
 import {
   mockDelay,
   getOfferRuleById,
@@ -465,6 +466,14 @@ class WandaBuyTicket extends BaseBuyTicket {
 
       let paymentAmount = orderPrice - couponDeduction - cardPayPrice;
       if (paymentAmount < 0) paymentAmount = 0;
+      verifyTicketSettlement(this, () => ({
+        appType: "wanda_applet",
+        cinemaId: cinema_id, scheduleId: show_id,
+        sessionId: this.currentSessionId,
+        areas: buyTicketInfo.targetSeatCodes?.map(s => s.areaId ?? s.salesPrice),
+        response: calcResult, divisor: 100, total: cardPayPrice,
+        eligible: !!canUseCardList?.length
+      }));
 
       // 券码,保存出票记录用
       let quan_code = useQuan.map(item => item.couponCode).join(",");

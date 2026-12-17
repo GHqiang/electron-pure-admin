@@ -736,7 +736,12 @@ class getSfcOfferPrice extends BaseOfferPrice {
       }
       let { member_price, nonmember_price, city_id, cinema_id, show_id } =
         movieInfo;
+      const verification = {
+        cinemaId: cinema_id, scheduleId: show_id,
+        ruleId: minAddAmountRule?.id
+      };
       const realMemberPrice = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: minAddAmountRule?.memberPriceRule,
@@ -783,6 +788,10 @@ class getSfcOfferPrice extends BaseOfferPrice {
                 member_price,
                 bigPrice
               });
+              const matching = areaList.filter(area =>
+                Number(minAddAmountRule?.memberPriceRule == "2" ? area.settlePrice : area.price) === Number(bigPrice)
+              );
+              if (matching.length === 1) verification.areaNo = matching[0].area_id;
               price = Math.max(price, bigPrice);
             }
           }

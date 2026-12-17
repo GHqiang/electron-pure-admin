@@ -243,7 +243,13 @@ class getChenxingOfferPrice extends BaseOfferPrice {
       }
 
       // 从座位信息里获取优惠活动列表（L1 只缓存真实会员价 real_member_price；策略 2 由服务直接绕过）
+      const verification = {
+        cinemaId, scheduleId: this.api_version == "3.0C" ? movieInfo.featureAppNo : movieInfo.sessionId,
+        sessionId: this.getMemberPriceSessionId(order),
+        ruleId: minAddAmountRule?.id
+      };
       basePrice = await this.fetchRealMemberPriceWithCache({
+        verification,
         order,
         movieInfo,
         pricePolicy: minAddAmountRule?.memberPriceRule,
@@ -264,6 +270,7 @@ class getChenxingOfferPrice extends BaseOfferPrice {
           let serviceAddFee;
           const targetSeatRes = await this.seatManage.getSeatLayout(seatParams);
           if (api_version == "3.0C") {
+            verification.areaNo = "plan";
             let discountList = targetSeatRes?.discountList || [];
             // 8-15 修复：targetSeatRes 可能为 undefined（获取座位布局异常时返回），
             // 裸访问 .cinemaPlanDto 抛 "Cannot read properties of undefined"（生产事故）
@@ -335,6 +342,11 @@ class getChenxingOfferPrice extends BaseOfferPrice {
               } else {
                 this.logger.infoSave("取最高座位价格", { basePrice });
               }
+              const matching = areaInfoList.filter(area =>
+                Number(minAddAmountRule?.memberPriceRule == "2" ? area.areaPrice :
+                  area.ticketPriceInfo?.standPrice + area.ticketPriceInfo?.addPrice) === Number(basePrice)
+              );
+              if (matching.length === 1) verification.areaNo = matching[0].areaId;
             }
           }
           this.logger.infoSave("会员服务费", { serviceAddFee });
