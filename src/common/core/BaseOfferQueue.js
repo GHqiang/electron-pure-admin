@@ -606,7 +606,8 @@ export default class BaseOfferQueue {
    * 由外层 finally 释放，底层异步报价未结束时延后释放
    */
   async _acquireOfferAppGateLease(order) {
-    return enterAppGate(order.app_name || order.appName, "offer", order);
+    return enterAppGate(order.app_name || order.appName, "offer", order,
+      this._shouldSkipOfferEndTimeCheck());
   }
 
   /**
@@ -1156,7 +1157,15 @@ export default class BaseOfferQueue {
           return;
         }
         // 设备内按 app_name 的全局执行通道（字典灰度，默认 off）；等待不计入订单报价处理预算
-        gateLease = await this._acquireOfferAppGateLease(order);
+        try {
+          gateLease = await this._acquireOfferAppGateLease(order);
+        } catch (error) {
+          const err_msg = error.message + "，已放弃本次报价";
+          logger.errorSave(err_msg, { reason: error.code, waited_ms: error.waitedMs });
+          await this.addOrderHandleRecord(order, { err_msg }, logger);
+          logger.logUpload();
+          return { err_msg };
+        }
         if (gateLease?.waitedMs > 0) {
           logger.infoSave("报价等待应用级执行通道", {
             app_name: order.app_name || order.appName || "",

@@ -21,12 +21,14 @@
 const GATE_MODES = ["off", "observe", "on"];
 const DEFAULT_LIMIT = 1;
 const MAX_LIMIT = 8;
+const AGING_MS = 10000;
 
 // appName -> active count
 const _active = new Map();
 // appName -> waiter array [{ priority, seq, resolve, enqueuedAt, limit }]
 const _waiters = new Map();
 let _seq = 0;
+let _generation = 0;
 const _stats = {
   acquired: 0,
   released: 0,
@@ -83,6 +85,7 @@ function createCapacityState(appName, appType = "", deviceId = "") {
     holdTotalMs: 0,
     offerHoldMs: 0,
     ticketHoldMs: 0,
+    rejected: { gate_wait_timeout: 0, gate_offer_expired: 0 },
     queueExpired: 0,
     queueExpiredOffer: 0,
     queueExpiredTicket: 0,
@@ -258,6 +261,7 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
     },
     gateHoldMs: { ...serviceSummary },
     gateWaitMs: { ...waitSummary },
+    rejected: { ...state.rejected },
     queueExpired: state.queueExpired,
     queueExpiredRate,
     queueExpiredByKind: {
@@ -411,18 +415,23 @@ function getWaiters(key) {
   return _waiters.get(key);
 }
 
-function pickNextWaiter(key) {
+function rank(waiter, now) {
+  if (waiter.priority === -Infinity) return 0;
+  return waiter.agingEnabled && now - waiter.enqueuedAt >= AGING_MS ? 1 : 2;
+}
+
+function pickNextWaiter(key, now) {
   const list = getWaiters(key);
   if (!list.length) return null;
-  // priority 越小越优先（出票 -Infinity；报价使用 offer_end_time 时间戳），同级按先来后到
+  // 出票、已老化任务各自 FIFO，其余按报价截止时间再按入队顺序。
   let bestIndex = 0;
   for (let i = 1; i < list.length; i++) {
     const a = list[i];
     const b = list[bestIndex];
-    if (
-      a.priority < b.priority ||
-      (a.priority === b.priority && a.seq < b.seq)
-    ) {
+    const ar = rank(a, now);
+    const br = rank(b, now);
+    const priorityDiff = ar === 2 ? a.priority - b.priority : 0;
+    if ((ar - br || priorityDiff || a.seq - b.seq) < 0) {
       bestIndex = i;
     }
   }
@@ -431,6 +440,7 @@ function pickNextWaiter(key) {
 
 function grantLease(key, waitedMs, mode, meta = {}) {
   let released = false;
+  const generation = _generation;
   const startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : Date.now();
   const statsEnabled = meta.statsEnabled !== false;
   if (statsEnabled) {
@@ -443,7 +453,7 @@ function grantLease(key, waitedMs, mode, meta = {}) {
     kind: meta.kind || "offer",
     startedAt,
     release: () => {
-      if (released) return;
+      if (released || generation !== _generation) return;
       released = true;
       if (statsEnabled) {
         recordService(key, startedAt, meta, Date.now());
@@ -453,62 +463,86 @@ function grantLease(key, waitedMs, mode, meta = {}) {
       if (next === 0) _active.delete(key);
       else _active.set(key, next);
       _stats.released++;
-      if (mode === "on") {
-        // 释放一个名额后，按优先级放行下一个等待者
-        const waitList = getWaiters(key);
-        while (waitList.length) {
-          const nextWaiter = pickNextWaiter(key);
-          const waiterLimit = nextWaiter.limit || DEFAULT_LIMIT;
-          if ((_active.get(key) || 0) < waiterLimit) {
-            const now = Date.now();
-            _active.set(key, (_active.get(key) || 0) + 1);
-            _stats.acquired++;
-            const concurrencyNow = _active.get(key) || 0;
-            if (concurrencyNow > _stats.maxConcurrent) {
-              _stats.maxConcurrent = concurrencyNow;
-            }
-            const waiterKind = nextWaiter.kind || "offer";
-            const waiterStatsEnabled = nextWaiter.statsEnabled !== false;
-            if (waiterStatsEnabled) {
-              const state = getCapacityState(
-                key,
-                nextWaiter.appType,
-                nextWaiter.deviceId
-              );
-              ensureCapacityDay(state, now);
-              if (concurrencyNow > state.maxConcurrent) {
-                state.maxConcurrent = concurrencyNow;
-              }
-            }
-            const expired = !!(
-              nextWaiter.deadlineAt && now > nextWaiter.deadlineAt
-            );
-            nextWaiter.resolve(
-              grantLease(key, now - nextWaiter.enqueuedAt, "on", {
-                kind: waiterKind,
-                appType: nextWaiter.appType || "",
-                deviceId: nextWaiter.deviceId || "",
-                statsEnabled: waiterStatsEnabled,
-                deadlineAt: nextWaiter.deadlineAt,
-                expired,
-                startedAt: now
-              })
-            );
-          } else {
-            // 当前配置不允许再放行，放回等待队列
-            waitList.push(nextWaiter);
-            break;
-          }
-        }
-      }
+      // R-10：旧 observe 租约也可能挡住热切后的 on 等待者。
+      drainWaiters(key);
     }
   };
+}
+
+function rejection(key, meta, now, queued) {
+  const waitedMs = Math.max(0, now - meta.enqueuedAt);
+  const code = meta.reason;
+  if (meta.statsEnabled) {
+    const state = getCapacityState(key, meta.appType, meta.deviceId);
+    state.rejected[code]++;
+    recordWaitGrant(key, waitedMs, meta, queued && meta.deadlineAt && now >= meta.deadlineAt, now);
+  }
+  return Object.assign(new Error(code === "gate_wait_timeout"
+    ? "应用级通道等待超限" : "应用级通道报价剩余时间不足"), { code, waitedMs });
+}
+
+function armTimeout(key, waiter) {
+  if (!Number.isFinite(waiter.until)) return;
+  const delay = Math.min(2147483647, Math.max(0, waiter.until - Date.now()));
+  waiter.timer = setTimeout(() => {
+    const list = _waiters.get(key);
+    const index = list?.indexOf(waiter) ?? -1;
+    if (index < 0) return;
+    const now = Date.now();
+    if (now < waiter.until) return armTimeout(key, waiter);
+    list.splice(index, 1);
+    waiter.reject(rejection(key, waiter, now, true));
+    if (!list.length) _waiters.delete(key);
+  }, delay);
+}
+
+function drainWaiters(key) {
+  const list = _waiters.get(key);
+  while (list?.length) {
+    const waiter = pickNextWaiter(key, Date.now());
+    const now = Date.now();
+    const current = _active.get(key) || 0;
+    if (now >= waiter.until) {
+      clearTimeout(waiter.timer);
+      waiter.reject(rejection(key, waiter, now, true));
+      continue;
+    }
+    if (current >= waiter.limit) {
+      list.push(waiter);
+      break;
+    }
+    clearTimeout(waiter.timer);
+    const expired = waiter.deadlineAt && now >= waiter.deadlineAt;
+    let lease;
+    try {
+      lease = grantLease(key, now - waiter.enqueuedAt, "on", {
+        kind: waiter.kind,
+        appType: waiter.appType,
+        deviceId: waiter.deviceId,
+        statsEnabled: waiter.statsEnabled,
+        expired,
+        startedAt: now
+      });
+    } catch (error) {
+      waiter.reject(error);
+      continue;
+    }
+    _active.set(key, current + 1);
+    _stats.acquired++;
+    _stats.maxConcurrent = Math.max(_stats.maxConcurrent, current + 1);
+    if (waiter.statsEnabled) {
+      const state = getCapacityState(key, waiter.appType, waiter.deviceId);
+      state.maxConcurrent = Math.max(state.maxConcurrent, current + 1);
+    }
+    waiter.resolve(lease);
+  }
+  if (!list?.length) _waiters.delete(key);
 }
 
 /**
  * 申请某个 app 的执行通道
  * @param {string} appName
- * @param {{mode?:string, limit?:number, priority?:number, kind?:string, appType?:string, deadlineAt?:number, deviceId?:string, statsEnabled?:boolean}} options
+ * @param {{mode?:string, limit?:number, priority?:number, kind?:string, appType?:string, deadlineAt?:number, maxWaitMs?:number, expireDropEnabled?:boolean, minimumRemainingMs?:number, agingEnabled?:boolean, deviceId?:string, statsEnabled?:boolean}} options
  * @returns {Promise<{key:string, mode:string, waitedMs:number, release:Function}|null>}
  */
 export function acquireOfferAppGateSlot(
@@ -520,6 +554,10 @@ export function acquireOfferAppGateSlot(
     kind = "offer",
     appType = "",
     deadlineAt = null,
+    maxWaitMs = 0,
+    expireDropEnabled = false,
+    minimumRemainingMs = 0,
+    agingEnabled = true,
     deviceId = "",
     statsEnabled = true
   } = {}
@@ -560,6 +598,19 @@ export function acquireOfferAppGateSlot(
     );
   }
 
+  const cutoff = expireDropEnabled && kind === "offer" && meta.deadlineAt
+    ? meta.deadlineAt - Math.max(0, Number(minimumRemainingMs) || 0)
+    : Infinity;
+  const timeout = maxWaitMs > 0 ? now + Math.min(maxWaitMs, 600000) : Infinity;
+  const bounds = {
+    enqueuedAt: now,
+    until: Math.min(cutoff, timeout),
+    reason: cutoff <= timeout ? "gate_offer_expired" : "gate_wait_timeout"
+  };
+  if (now >= cutoff) {
+    return Promise.reject(rejection(key, { ...meta, ...bounds }, now, false));
+  }
+
   const current = _active.get(key) || 0;
   if (current < safeLimit) {
     _active.set(key, current + 1);
@@ -580,7 +631,7 @@ export function acquireOfferAppGateSlot(
   }
 
   // 无空闲名额：入等待队列（保持等待者自己的 limit 与优先级）
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const rawPriority = Number(priority);
     const waiter = {
       priority:
@@ -589,16 +640,15 @@ export function acquireOfferAppGateSlot(
           : Number.MAX_SAFE_INTEGER,
       seq: ++_seq,
       limit: safeLimit,
-      enqueuedAt: now,
-      kind: meta.kind,
-      appType: meta.appType,
-      deviceId: meta.deviceId,
-      deadlineAt: meta.deadlineAt,
-      statsEnabled: meta.statsEnabled,
+      ...meta,
+      ...bounds,
+      agingEnabled,
+      reject,
       resolve
     };
     _stats.waited++;
     const waitList = getWaiters(key);
+    armTimeout(key, waiter);
     waitList.push(waiter);
     if (meta.statsEnabled) {
       const state = getCapacityState(key, meta.appType, meta.deviceId);
@@ -628,7 +678,14 @@ export function getOfferAppGateStats() {
  * 重置全部状态（供单测/手动恢复使用）
  */
 export function resetOfferAppGateState() {
+  _generation++;
   _active.clear();
+  for (const list of _waiters.values()) {
+    for (const waiter of list) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error("应用级通道已重置"));
+    }
+  }
   _waiters.clear();
   _capacity.clear();
   _seq = 0;

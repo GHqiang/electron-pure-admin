@@ -695,7 +695,22 @@ export default class BaseTicketQueue {
               logger.errorSave("订单与出票队列影院不一致");
               continue;
             }
-            gateLease = await enterAppGate(this.appFlag, "ticket", order);
+            try {
+              gateLease = await enterAppGate(this.appFlag, "ticket", order);
+            } catch (error) {
+              const errMsg = error.message + "，未执行出票，请人工处理";
+              logger.errorSave(errMsg, { reason: error.code, waited_ms: error.waitedMs });
+              // 重出/换座派发前已置为出票中，复用失败回写与取码事件。
+              if (!this.isTestOrder) {
+                await this.saveTicketRecord(order, { errMsg }, logger, {
+                  ticket_queue_wait_ms: queueWaitMs,
+                  ticket_handle_duration_ms: Date.now() - orderHandleStartAt
+                });
+              } else {
+                logger.logUpload().catch(() => {});
+              }
+              continue;
+            }
             if (gateLease.waitedMs > 0) {
               logger.infoSave("出票等待应用级执行通道", {
                 app_name: this.appFlag, waited_ms: gateLease.waitedMs, gate_mode: gateLease.mode
