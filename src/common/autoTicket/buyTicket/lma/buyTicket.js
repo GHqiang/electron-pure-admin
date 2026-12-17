@@ -867,7 +867,7 @@ export default class LmaBuyTicket extends BaseBuyTicket {
           cardBalance: oldBalance,
           paymentAmount
         });
-        syncCardAfterPayment({
+        this.trackTicketUpdate(syncCardAfterPayment({
           appFlag: this.appFlag,
           cardId: card_id, // lma card_id和card_num是一个值
           cardBalance: oldBalance,
@@ -875,19 +875,19 @@ export default class LmaBuyTicket extends BaseBuyTicket {
           logger: this.logger
         }).catch(e =>
           this.logger.warn?.("出票后同步LMA卡余额异常(不影响主流程)", e)
-        );
+        ));
       }
 
       // 更新非入库券的券库存
       if (offerRule.offer_type === "1" && quan_code) {
-        this.cardQuanManage.updateQuanStock({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock({
           quan_stock: quanStock - ticket_num,
           quan_flag: offerRule.quan_flag,
           quan_value: offerRule.quan_value,
           app_name: appFlag,
           phone: this.curPhone,
           isPay: 1
-        });
+        }));
       }
 
       // 最后处理：获取支付结果上传取票码

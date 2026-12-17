@@ -1119,7 +1119,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
             card_id,
             add_count: ticket_num,
             plat_name
-          });
+          }).catch(() => this.logger.warnSave("支付后卡用量更新异常，请人工核对"));
           cardBalance = cardList?.find(
             item => item.cardNumber == card_id
           )?.balance;
@@ -1130,7 +1130,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
             paymentAmount: payAmount
           });
           // 同步出票后的卡余额
-          syncCardAfterPayment({
+          this.trackTicketUpdate(syncCardAfterPayment({
             appFlag: this.appFlag,
             cardId: card_id,
             cardBalance: cardBalance / 100,
@@ -1138,7 +1138,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
             logger: this.logger
           }).catch(e =>
             this.logger.warn?.("出票后同步H5UME卡余额异常(不影响主流程)", e)
-          );
+          ));
         }
       } else {
         buyTicketRes = {
@@ -1156,14 +1156,14 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
           phone: this.curPhone
         });
         // 更新券库存
-        this.cardQuanManage.updateQuanStock({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock({
           quan_stock: quanStock - ticket_num,
           quan_flag: offerRule.quan_flag,
           quan_value: offerRule.quan_value,
           app_name: appFlag,
           phone: this.curPhone,
           isPay: 1
-        });
+        }));
       }
       // 最后处理：获取支付结果上传取票码
       const lastRes = await this.orderManage.lastHandle({

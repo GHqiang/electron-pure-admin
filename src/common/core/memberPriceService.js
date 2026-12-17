@@ -23,6 +23,7 @@
 // - L1 key 必含 sessionId；显式传卡（cardId/cardNo）必须入 key；未传卡时卡参数留空，仅用 sessionId
 // - 完整卡列表/卡折扣/手续费/券/最终报价不进入缓存
 // - 仅本设备渲染进程内存缓存，不跨设备共享；不写本地磁盘
+import { invalidateCinemaPriceCache } from "./cinemaPriceCache";
 import svApi from "@/api/sv-api";
 import md5 from "@/utils/md5";
 import { enqueueMemberPriceVerifyMetric } from "@/common/core/memberPriceMetrics";
@@ -45,6 +46,9 @@ const _l1Cache = new Map();
 const _l0Cache = new Map();
 const _l1Inflight = new Map();
 const _l0Inflight = new Map();
+// 出票可并行绕过 gate。旧请求只向原调用方返回，不得填充下一代缓存。
+const _generations = new Map();
+const generationOf = appName => _generations.get(appName) || 0;
 
 const _stats = {
   l1Hits: 0,
@@ -519,8 +523,10 @@ export async function getOrFetchMemberPrice(input = {}) {
     return loader();
   }
 
+  const generation = generationOf(appName);
   const config = await getMemberPriceCacheConfig();
   if (
+    generation !== generationOf(appName) ||
     config.mode === "off" ||
     !isMemberPriceCacheAppEnabled(config, appType, appName)
   ) {
@@ -625,7 +631,7 @@ export async function getOrFetchMemberPrice(input = {}) {
     });
     if (
       isPositivePrice(live) &&
-      (typeof shouldCache !== "function" || shouldCache(live))
+      (typeof shouldCache !== "function" || shouldCache(live)) && generation === generationOf(appName)
     ) {
       writeCache(
         _l1Cache,
@@ -659,7 +665,8 @@ export async function getOrFetchMemberPrice(input = {}) {
   }
   _stats.l1Misses++;
 
-  const inflight = _l1Inflight.get(key);
+  const flightKey = generation + ":" + key;
+  const inflight = _l1Inflight.get(flightKey);
   if (inflight) {
     _stats.singleFlightJoined++;
     notifyResult({
@@ -684,7 +691,7 @@ export async function getOrFetchMemberPrice(input = {}) {
       });
       if (
         isPositivePrice(live) &&
-        (typeof shouldCache !== "function" || shouldCache(live))
+        (typeof shouldCache !== "function" || shouldCache(live)) && generation === generationOf(appName)
       ) {
         writeCache(
           _l1Cache,
@@ -703,9 +710,9 @@ export async function getOrFetchMemberPrice(input = {}) {
       return live;
     })
     .finally(() => {
-      if (_l1Inflight.get(key) === pending) _l1Inflight.delete(key);
+      if (_l1Inflight.get(flightKey) === pending) _l1Inflight.delete(flightKey);
     });
-  _l1Inflight.set(key, pending);
+  _l1Inflight.set(flightKey, pending);
   return await pending;
 }
 
@@ -731,8 +738,10 @@ export async function getOrFetchMovieInfoContext(input = {}) {
       // 来源回调仅用于调用方感知是否命中缓存，失败不影响取价
     }
   };
+  const generation = generationOf(appName);
   const config = await getMemberPriceCacheConfig();
   if (
+    generation !== generationOf(appName) ||
     config.mode === "off" ||
     config.mode === "observe" ||
     !isMemberPriceCacheAppEnabled(config, appType, appName)
@@ -788,7 +797,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
         });
       }
     }
-    if (live && typeof live === "object" && !live.filmTypeCheckFail) {
+    if (live && typeof live === "object" && !live.filmTypeCheckFail && generation === generationOf(appName)) {
       writeCache(
         _l0Cache,
         key,
@@ -825,7 +834,8 @@ export async function getOrFetchMovieInfoContext(input = {}) {
   }
   _stats.l0Misses++;
 
-  const inflight = _l0Inflight.get(key);
+  const flightKey = generation + ":" + key;
+  const inflight = _l0Inflight.get(flightKey);
   if (inflight) {
     _stats.singleFlightJoined++;
     const shared = await inflight;
@@ -839,7 +849,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
   const pending = Promise.resolve()
     .then(loader)
     .then(live => {
-      if (live && typeof live === "object" && !live.filmTypeCheckFail) {
+      if (live && typeof live === "object" && !live.filmTypeCheckFail && generation === generationOf(appName)) {
         writeCache(
           _l0Cache,
           key,
@@ -857,9 +867,9 @@ export async function getOrFetchMovieInfoContext(input = {}) {
       return live;
     })
     .finally(() => {
-      if (_l0Inflight.get(key) === pending) _l0Inflight.delete(key);
+      if (_l0Inflight.get(flightKey) === pending) _l0Inflight.delete(flightKey);
     });
-  _l0Inflight.set(key, pending);
+  _l0Inflight.set(flightKey, pending);
   const live = await pending;
   notifySource("live", {
     hit: false,
@@ -875,6 +885,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
  * 传 appName/appType 时只清对应条目；都不传清空全部。
  */
 export function invalidateMemberPriceCache({ appName, appType } = {}) {
+  if (appName) _generations.set(appName, generationOf(appName) + 1);
   const matchEntry = entry =>
     (!appName && !appType) ||
     (appName && entry?.appName === appName) ||
@@ -898,6 +909,12 @@ export function invalidateMemberPriceCache({ appName, appType } = {}) {
   return { removedL1, removedL0 };
 }
 
+export function invalidateTicketPrices(appName) {
+  if (!appName) return;
+  invalidateCinemaPriceCache({ appName });
+  invalidateMemberPriceCache({ appName });
+}
+
 /**
  * 诊断统计（供日志/单测；刷新页面后清零）
  */
@@ -909,6 +926,43 @@ export function getMemberPriceCacheStats() {
     l1Inflight: _l1Inflight.size,
     l0Inflight: _l0Inflight.size
   };
+}
+
+// 仅存摘要用于同进程核对，不参与报价命中、账号授权或出票决策。
+const quoteContexts = new Map();
+
+function contextKey(order, price) {
+  const parts = [order?.app_name || order?.appName, order?.plat_name,
+    order?.platform_account, order?.order_number];
+  if (!parts.every(Boolean) || !isPositivePrice(price)) return "";
+  return hashCacheKey(JSON.stringify([...parts.map(String), Number(price)]));
+}
+
+function contextHash({ cinemaId, scheduleId, areaNo, ticketNum, sessionId, cardId }) {
+  const fields = [cinemaId, scheduleId, areaNo, ticketNum, sessionId, cardId];
+  if (fields.some(v => v == null || ["", "undefined", "null"].includes(String(v).trim()))) return "";
+  return hashCacheKey(JSON.stringify(fields.map(String)));
+}
+
+export function rememberQuoteContext(order, price, fields) {
+  const key = contextKey(order, price);
+  if (!key) return;
+  const value = contextHash(fields);
+  // 同单同价多种上下文无法唯一关联，保守跳过。
+  if (quoteContexts.has(key) && quoteContexts.get(key) !== value) {
+    quoteContexts.set(key, "");
+    return;
+  }
+  quoteContexts.set(key, value);
+  if (quoteContexts.size > DEFAULT_MAX_SIZE) {
+    quoteContexts.delete(quoteContexts.keys().next().value);
+  }
+}
+
+export function compareQuoteContext(order, price, fields) {
+  const quoted = quoteContexts.get(contextKey(order, price));
+  const actual = contextHash(fields);
+  return quoted && actual ? quoted === actual : null;
 }
 
 /**
@@ -923,8 +977,14 @@ export function verifyMemberPriceAtTicket({
   ticketNum,
   logger,
   verifyMethod,
+  contextSame,
   context = {}
 } = {}) {
+  const evidence = contextSame === undefined ? context?.context_same : contextSame;
+  const changed = [false, 0, "0"].includes(evidence) ||
+    [false, 0, "0"].includes(context?.context_same) ||
+    context?.result === "context_changed" || context?.context_changed === true;
+  const confirmed = [true, 1, "1"].includes(evidence) && context?.result !== "skipped";
   const quoted = Number(quotedBasePrice);
   const total = Number(actualTotalPrice);
   const num = Number(ticketNum);
@@ -935,13 +995,17 @@ export function verifyMemberPriceAtTicket({
     return { checked: false, reason: "no_quoted_member_price" };
   }
   if (
+    !appName || changed || !confirmed ||
     !Number.isFinite(total) ||
     total <= 0 ||
     !Number.isFinite(num) ||
     num <= 0
   ) {
     _stats.priceVerifySkipped++;
+    const reason = changed ? "context_changed" :
+      !appName || !confirmed ? "skipped" : "no_actual_price";
     safeLog(logger, "infoSave", "出票价格核对跳过", {
+      reason,
       ...context,
       app_name: appName,
       quotedBasePrice: quoted,
@@ -958,13 +1022,13 @@ export function verifyMemberPriceAtTicket({
       quoted_real_member_price: quoted,
       actual_real_member_price: null,
       ticket_num: num,
-      result: "skipped",
-      context_same: 1,
+      result: changed ? "context_changed" : "skipped",
+      context_same: !changed && confirmed ? 1 : 0,
       cache_invalidated: 0,
       invalidated_count: 0,
       verify_method: method
     });
-    return { checked: false, reason: "no_actual_price" };
+    return { checked: false, reason };
   }
   const actualBasePrice = total / num;
   const same = Math.abs(quoted - actualBasePrice) < 0.005;
@@ -1036,6 +1100,8 @@ export function verifyMemberPriceAtTicket({
  * 重置全部状态/统计/字典缓存（供单测/手动恢复）
  */
 export function resetMemberPriceCacheState() {
+  quoteContexts.clear();
+  _generations.clear();
   _l1Cache.clear();
   _l0Cache.clear();
   _l1Inflight.clear();

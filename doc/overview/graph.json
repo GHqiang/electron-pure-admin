@@ -28,6 +28,13 @@
   },
   "entities": [
     {
+      "id": "member-price-service",
+      "type": "module",
+      "name": "会员价缓存与出票失效",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": ["src/common/core/memberPriceService.js", "src/common/core/cinemaPriceCache.js"]
+    },
+    {
       "id": "base-platform-adapter",
       "type": "core_base_class",
       "name": "BasePlatformAdapter",
@@ -359,6 +366,24 @@
     }
   ],
   "relations": [
+    {
+      "from": "base-ticket-queue",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "成功保存记录前失效"
+    },
+    {
+      "from": "base-buy-ticket",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "直接出票成功在作用域内失效"
+    },
+    {
+      "from": "jinyi",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "同上下文 diff 独立失效"
+    },
     {
       "from": "lieren",
       "to": "base-platform-adapter",

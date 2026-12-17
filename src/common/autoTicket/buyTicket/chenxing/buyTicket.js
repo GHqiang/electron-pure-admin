@@ -657,14 +657,14 @@ class ChenxingBuyTicket extends BaseBuyTicket {
       }
       if (card_id) {
         // 更新卡使用量
-        await updateCardDayUse({
+        this.trackTicketUpdate(updateCardDayUse({
           order: this.order,
           app_name: appFlag,
           card_id,
           plat_name,
           order_number,
           add_count: ticket_num
-        });
+        }));
         this.logger.infoSave("支付卡信息", {
           cardId: card_id,
           cardNo: card_id,
@@ -672,7 +672,7 @@ class ChenxingBuyTicket extends BaseBuyTicket {
           paymentAmount
         });
         // 同步出票后的卡余额（paymentAmount 为卡实际支付额）
-        syncCardAfterPayment({
+        this.trackTicketUpdate(syncCardAfterPayment({
           appFlag: this.appFlag,
           cardId: card_id,
           cardBalance,
@@ -682,7 +682,7 @@ class ChenxingBuyTicket extends BaseBuyTicket {
           this.logger.errorSave("辅助-同步卡余额-异常", {
             error: formatErrInfo(e)
           })
-        );
+        ));
       }
       if (offerRule.offer_type === "1" && useQuan?.length) {
         this.logger.infoSave("辰星 出票成功，准备更新券库存", {
@@ -694,13 +694,13 @@ class ChenxingBuyTicket extends BaseBuyTicket {
           phone: this.currentPhone
         });
         // 更新券库存
-        this.cardQuanManage.updateQuanStock({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock({
           quan_stock: quanStock - ticket_num,
           quan_flag: offerRule.quan_flag,
           quan_value: offerRule.quan_value,
           app_name: appFlag,
           phone: this.currentPhone
-        });
+        }));
       }
       // 最后处理：获取支付结果上传取票码
       const lastRes = await this.orderManage.getQrcodeUploadByPlat({
@@ -829,7 +829,7 @@ export default ChenxingBuyTicket;
  * @param {string} params.order_number - 订单号
  * @param {number} params.add_count - 增加数量
  */
-const updateCardDayUse = ({
+const updateCardDayUse = async ({
   order,
   app_name,
   card_id,
@@ -839,7 +839,7 @@ const updateCardDayUse = ({
 }) => {
   let error;
   try {
-    svApi.updateDayUsage({
+    await svApi.updateDayUsage({
       app_name: app_name,
       card_id: card_id,
       add_count,

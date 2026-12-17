@@ -84,18 +84,20 @@ orderHandle(order)  # 单订单报价执行
 ### 3.1 调度链路（`BaseTicketQueue`，影院系列侧）
 
 ```
-handleNewOrder → orderHandle(order, logger):
+handleNewOrder → startProcessingQueue → 申请或合法绕过 gate → 复核归属 → orderHandle(order, logger, gateLease):
   ├ StrategyFactory.createSeatStrategy(order, logger, isTestOrder)
   │   └ 按 GET_APP_INFO(order.app_name).app_type_code 从 STRATEGY_MAP 取出对应影院系列出票类实例
   │       （STRATEGY_MAP 定义于 src/common/autoTicket/buyTicket/index.js）
-  └ buyTicket.singleTicket()  # BaseBuyTicket 模板方法
+  └ buyTicket.singleTicket(gateLease)  # BaseBuyTicket 模板方法
       ① getCinemaLoginInfo()       — 取该影院登录信息列表，排序规则见 loginHelper.js
       ② getOrderOfferRule()        — 向后端 svApi.queryOfferInfo 查报价记录，设置 this.offerRule
       ③ checkOfferRuleRes()        — 校验规则存在、未撤回(rule_status!=="3")、非"金保价"特殊值
       ④ platManage.unlockSeatByPlat() — 按 plat_name 调用对应平台的解锁接口；失败走 transferOrder() 转单
       ⑤ oneClickBuyTicket(item)    — 子类（各影院系列）实现的核心出票：选座→锁座→下单→支付→取票码
-      ⑥ 返回 { profit, qrcode, submitRes, quan_code, card_id, cardNum, offerRule }
+      ⑥ 等待本单支付后卡券更新结算，返回 { profit, qrcode, submitRes, quan_code, card_id, cardNum, offerRule }
          或失败: undefined 或 { offerRule, transferParams }
+成功 → 按 app_name 失效 → 等待 saveTicketRecord → 标记 ticketed → 释放已有租约
+失败 → 释放已有租约 → 记录失败。已确认的同上下文 diff 独立失效。
 ```
 
 > **注意**：`BaseTicketQueue` 层面的"提交取票码给平台"目前是否已统一接入 `platformAdapter.submitTicketCode()`，还是仍由各影院系列 `buyTicket.js` 自行提交——需要在下一次打底校订时去代码里确认（`doc/方案A-核心重构详细设计.md` 中记录这是待办重构项，设计方案见该文档"重构B"）。
@@ -134,6 +136,6 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
-- （打底完成后，后续按规则持续追加/替换）
+- [T1-3 出票成功失效前置](../changes/2026-12-17-T1-3-出票成功失效前置.md)
 - `2026-12-08-技术债批量修复-C8-A4-A2-P1.md` — 金逸重试白名单真正生效（含重试不换号/不重复拼域名）、字典兜底值对齐生产并告警、调度扫描方案C、影划算确认接单重试与查询失败区分
 - `2026-12-07-影片全局屏蔽补强.md` — 屏蔽匹配口径改为影片通用匹配（nameSpecialHandle/名称映射/版本后缀）、已入队订单即时生效、独立 err_type=20

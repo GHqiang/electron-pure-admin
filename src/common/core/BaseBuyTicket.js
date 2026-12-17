@@ -1,5 +1,6 @@
 import { bindOrderCinemaApi } from "@/common/index";
 import { checkLoginAccess, orderLogins } from "./loginMapping";
+import { invalidateTicketPrices } from "./memberPriceService";
 import { withAppGate } from "@/common/core/appGateEntry";
 // 出票基类
 // 提取所有影院系列出票的公共逻辑
@@ -63,6 +64,7 @@ export default class BaseBuyTicket {
     this.currentParamsInx = 0; // 当前登录参数索引
     this.currentSessionId = ""; // 当前session_id
     this.currentPhone = ""; // 当前手机号
+    this.ticketUpdates = [];
     this.offerRule = null; // 报价规则
     this._hasAppliedChangeSeat = false; // 同一出票会话内是否已申请过换座（防止换号递归时重复申请）
 
@@ -85,7 +87,26 @@ export default class BaseBuyTicket {
    */
   async singleTicket(gateLease) {
     return withAppGate(this.appFlag, "ticket", this.order, gateLease,
-      () => this._singleTicket());
+      async scope => {
+        let result;
+        try {
+          result = await this._singleTicket();
+        } finally {
+          await Promise.all(this.ticketUpdates.splice(0));
+        }
+        // 队列持有父作用域时，由队列在写记录前统一失效。
+        if (scope !== gateLease && result?.submitRes && !this.isTestOrder) {
+          invalidateTicketPrices(this.appFlag);
+        }
+        return result;
+      });
+  }
+
+  // 支付后继续并行取码，返回前等待本单额度写入结算，不重复扣减。
+  trackTicketUpdate(task) {
+    this.ticketUpdates.push(Promise.resolve(task).catch(() => {
+      this.logger.warnSave?.("出票额度更新异常，请核对卡券用量");
+    }));
   }
 
   async _singleTicket() {

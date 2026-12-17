@@ -695,14 +695,14 @@ class WandaBuyTicket extends BaseBuyTicket {
       let cardBalance = null;
       if (card_id) {
         // 更新卡使用量
-        await updateCardDayUse({
+        this.trackTicketUpdate(updateCardDayUse({
           order: this.order,
           app_name: appFlag,
           card_id,
           plat_name,
           order_number,
           add_count: ticket_num
-        });
+        }));
         // 同步出票后的卡余额
         const oldBalance =
           (canUseCardList?.find(item => item.cardNo == card_id)?.balance || 0) /
@@ -715,7 +715,7 @@ class WandaBuyTicket extends BaseBuyTicket {
           cardBalance: oldBalance,
           paymentAmount: cardPayPrice
         });
-        syncCardAfterPayment({
+        this.trackTicketUpdate(syncCardAfterPayment({
           appFlag: this.appFlag,
           cardId: card_id,
           cardBalance: oldBalance,
@@ -723,18 +723,18 @@ class WandaBuyTicket extends BaseBuyTicket {
           logger: this.logger
         }).catch(e =>
           this.logger.warn?.("出票后同步万达卡余额异常(不影响主流程)", e)
-        );
+        ));
       }
       if (offerRule.offer_type === "1" && useQuan?.length) {
         // 更新券库存
-        this.cardQuanManage.updateQuanStock({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock({
           quan_stock: quanStock - ticket_num,
           quan_flag: offerRule.quan_flag,
           quan_desc: offerRule.quan_desc,
           quan_value: offerRule.quan_value,
           app_name: appFlag,
           phone: this.currentPhone
-        });
+        }));
       }
       // 最后处理：获取支付结果上传取票码（传入 tradeNo 以触发储值卡支付轮询）
       const lastRes = await this.orderManage.getQrcodeUploadByPlat({
@@ -874,7 +874,7 @@ export default WandaBuyTicket;
  * 更新卡当天使用量
  *
  * */
-const updateCardDayUse = ({
+const updateCardDayUse = async ({
   order,
   app_name,
   card_id,
@@ -884,7 +884,7 @@ const updateCardDayUse = ({
 }) => {
   let error;
   try {
-    svApi.updateDayUsage({
+    await svApi.updateDayUsage({
       app_name: app_name,
       card_id: card_id,
       add_count,

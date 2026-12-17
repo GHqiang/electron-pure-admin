@@ -30,8 +30,7 @@ import {
 } from "@/common/constant";
 import { getPlatFeeRate } from "@/common/autoTicket/buyTicket/common/offerHelper";
 import { withAgainSuccessRecordExtras } from "@/common/autoTicket/buyTicket/common/manualSeatChange";
-import { invalidateCinemaPriceCache } from "@/common/core/cinemaPriceCache";
-import { invalidateMemberPriceCache } from "@/common/core/memberPriceService";
+import { invalidateTicketPrices } from "@/common/core/memberPriceService";
 import { enterAppGate } from "./appGateEntry";
 import { toRaw } from "vue";
 import { storeToRefs } from "pinia";
@@ -727,38 +726,48 @@ export default class BaseTicketQueue {
               }
             }
             res = await this.orderHandle(order, logger, gateLease);
+            // 出票绕过也必须先失效。普通失败无需占用通道等待记录。
+            const success = !this.isTestOrder && !!res?.submitRes;
+            if (success) {
+              invalidateTicketPrices(this.appFlag);
+            } else {
+              gateLease.release();
+              gateLease = null;
+            }
+            const ticketHandleDurationMs = Date.now() - orderHandleStartAt;
+            this.prevOrderNumber = order.order_number;
+
+            logger.infoSave(
+              `单个订单自动出票结束，状态-${res?.submitRes ? "成功" : "失败"}`,
+              { res }
+            );
+
+            logger.infoSave("出票链路耗时统计", {
+              订单号: order.order_number,
+              队列等待耗时ms: queueWaitMs,
+              出票执行耗时ms: ticketHandleDurationMs,
+              总耗时ms:
+                queueWaitMs != null ? ticketHandleDurationMs + queueWaitMs : null
+            });
+
+            if (!this.isTestOrder) {
+              try {
+                await this.saveTicketRecord(order, res, logger, {
+                  ticket_queue_wait_ms: queueWaitMs,
+                  ticket_handle_duration_ms: ticketHandleDurationMs
+                });
+              } finally {
+                if (success) markOwnershipTicketed(order);
+              }
+            } else {
+              logger.logUpload().catch(() => {});
+            }
           } finally {
             try {
               gateLease?.release?.();
             } catch (error) {
               console.warn("释放应用级出票执行通道异常", error);
             }
-          }
-          const ticketHandleDurationMs = Date.now() - orderHandleStartAt;
-          this.prevOrderNumber = order.order_number;
-
-          logger.infoSave(
-            `单个订单自动出票结束，状态-${res?.submitRes ? "成功" : "失败"}`,
-            { res }
-          );
-
-          logger.infoSave("出票链路耗时统计", {
-            订单号: order.order_number,
-            队列等待耗时ms: queueWaitMs,
-            出票执行耗时ms: ticketHandleDurationMs,
-            总耗时ms:
-              queueWaitMs != null ? ticketHandleDurationMs + queueWaitMs : null
-          });
-
-          if (!this.isTestOrder) {
-            await this.saveTicketRecord(order, res, logger, {
-              ticket_queue_wait_ms: queueWaitMs,
-              ticket_handle_duration_ms: ticketHandleDurationMs
-            });
-            if (res?.submitRes) markOwnershipTicketed(order);
-          } else {
-            // V3 P1-2：同左，入队即返回
-            logger.logUpload().catch(() => {});
           }
         }
       }
@@ -875,9 +884,6 @@ export default class BaseTicketQueue {
       if (submitRes) {
         errMsg = "";
         errInfo = "";
-        // 本设备出票成功后，卡/券余额与用量可能变化，清掉该影院的取价缓存
-        invalidateCinemaPriceCache({ appName: this.appFlag });
-        invalidateMemberPriceCache({ appName: this.appFlag });
       }
 
       // 诊断日志：出票失败时记录logger状态便于排查

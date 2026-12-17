@@ -35,6 +35,7 @@
 - **灵活用券（autoUseQuanStatus）**：会员价加价规则（`offer_type !== "1"`）下，若该规则绑定的 `autoUseQuanStatus === "1"` 且 `supplier_end_price > autoUseQuanPrice`，出票侧会把 `offerRule.quan_value` 重置为 `auto_quan_value`，改走用券出票（逻辑与 UME/H5UME 完全一致，**不是 UME 独有**——旧梳理文档把"灵活用券"仅列在 UME 节下，经本次核实 SFC 的 `buyTicket.js`/`cardQuanManage.js` 同样包含该机制，属于旧文档的遗漏，已在此补充）。
 - **三种券类型与黑名单/券码统一**（2026-08-20 整改，`doc/changes/2026-08-20-sfc系列券码与黑名单券处理整改说明.md`）：SFC 用券分线下券（`quan_code`）、线上券（`coupon_id`）、线下会员券（`member_coupon_id`）三种，只有线下券的 `quan_code` 是真实券码，其余两种下单传的是券 ID。整改后 `useQuanOrCard()` 统一返回 `coupon_nums`（三种类型统一的真实券码串），创建订单失败时的黑名单更新、出票记录券码、`coupons` 快照、券库存扣减均改为优先取 `coupon_nums`，修复了此前线上券/线下会员券场景黑名单从不生效、出票记录存的是券 ID 而非真实券码、出票成功后库存不扣减三个问题。
 - **第三方 ID 缓存复用**（`cinemaManage.tryGetCachedThirdPartyIds`，代码中存在但未见于旧梳理文档和 README）：按 `app_name + cinema_code + film_name + show_time` 查询近期（默认 7 天，字典可配）报价记录里已解析出的 `city_id`/`cinema_id`，命中则跳过城市列表、影院列表查询，本地 LRU（6 小时 TTL、容量 2000）+ 远端缓存两级命中；SFC 为"精简版"，命中后仍需实时查一次 `getMoviePlayInfo` 获取影片与场次（与 UME/H5UME 的"完整版缓存"不同，UME/H5UME 命中后可以连影片/场次一起跳过，见对应文档）。
+- 纯卡支付按原条件调用 updateDayUsage 更新日/月用量。支付后的余额与券库存更新在出票返回前等待结算，券扣减沿用兑换比例。
 - **券库存更新改走批量接口**（2026-08-03 整改，`doc/changes/2026-08-03-sfc出票流程券库存更新整改说明.md`）：出票流程券库存更新原逐条调 `svApi.updateQuanType`（N 次 HTTP、无事务），现改为收集后调用 `batchUpdateQuanStockWithSync` 批量落库；同时修复了 `this.curPhone` 从未赋值导致异步绑券后库存修正从未生效的 bug。
 - **连续错误检测（checkConsecutiveErrors）**：若最近出票记录中连续两条因"计算订单价格异常"+"请求接口超时,请重试"失败，且字典开关 `isAnomaly==="1"`，`getEndOfferPrice` 会判定系统疑似故障，直接不报价（`offerManage.js` 内 `getSfcOfferPrice.getEndOfferPrice` 覆写基类方法实现）。
 - **卡/券排序与限额**：用卡检查卡余额是否 ≥ 锁座总价、日/月出票量限制（`use_limit_day`/`use_limit_month`）、是否关联指定影院（`linkCinemaIds`）；用券检查库存与黑名单（`black_quans`，按券码 `coupon_num` 精确匹配）。
@@ -48,6 +49,8 @@
 - V3 影院（`hbchyxd`）与普通影院在会员价字段（`normal_price` vs `member_price`）、支付方式（`wallet` + 加密密码 vs 逐卡试价）上分支较多，新增 V3 影院时要仔细核对 `isV3App` 判断覆盖的所有分支。
 
 ## 最近相关变更
+
+- [T1-3 出票成功失效前置](../../changes/2026-12-17-T1-3-出票成功失效前置.md)
 
 > 以下按时间从新到旧排列，均已核对代码仍生效。
 

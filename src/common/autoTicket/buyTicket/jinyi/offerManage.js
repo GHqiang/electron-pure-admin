@@ -1,3 +1,4 @@
+import { rememberQuoteContext } from "@/common/core/memberPriceService";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 金逸报价管理模块
@@ -486,6 +487,14 @@ class getJinyiOfferPrice extends BaseOfferPrice {
         }
         return;
       }
+      rememberQuoteContext(order, basePrice, {
+        cinemaId: cinema_id,
+        scheduleId: schedule_id,
+        areaNo: max_price.areaNo,
+        ticketNum: order.ticket_num,
+        sessionId: session_id,
+        cardId: max_price.priceCardId
+      });
       // 计算最优折扣
       return this.calculateBestDiscount(cardList, basePrice);
     } catch (error) {
@@ -776,6 +785,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
           if (paymentAmount && ticket_num) {
             return {
               basePrice: paymentAmount / ticket_num,
+              priceCardId: card_id,
               areaNo: String(seatlableList?.[0] ?? "").split(":")[0]
             };
           }
@@ -874,6 +884,7 @@ class getJinyiOfferPrice extends BaseOfferPrice {
     if (cachedPrice !== undefined && cachedPrice !== null) {
       return {
         basePrice: cachedPrice,
+        priceCardId: card.card_id,
         areaNo: topPriceArea.areaNo,
         fromCache: true
       };

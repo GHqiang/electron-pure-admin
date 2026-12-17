@@ -702,13 +702,13 @@ class SfcBuyTicket extends BaseBuyTicket {
 
       const isOnlyUseCard = card_id && !quanType;
       if (offerRule?.offer_type !== "1" && isOnlyUseCard) {
-        await svApi.updateCardDayUse?.({
+        this.trackTicketUpdate(svApi.updateDayUsage({
           app_name: appFlag,
           card_id,
           plat_name,
           order_number: order_number_key,
           add_count: ticket_num
-        });
+        }));
       }
       // V3 L0：支付前卡余额（提升到外层声明，供 return 采集 use_path/card_balance）
       let cardBalance = null;
@@ -723,7 +723,7 @@ class SfcBuyTicket extends BaseBuyTicket {
           paymentAmount: pay_money
         });
         // 同步出票后的卡余额
-        syncCardAfterPayment({
+        this.trackTicketUpdate(syncCardAfterPayment({
           appFlag: this.appFlag,
           cardId: card_id,
           cardBalance: cardBalance,
@@ -731,7 +731,7 @@ class SfcBuyTicket extends BaseBuyTicket {
           logger: this.logger
         }).catch(e =>
           this.logger.warn?.("出票后同步SFC卡余额异常(不影响主流程)", e)
-        );
+        ));
       }
       // 更新券库存（与其他系列一致：用了券就扣减，无论入库券还是非入库券）
       // 三种券类型都扣：quan_code(线下券)/coupon_id(线上券)/member_coupon_id(线下会员券)
@@ -740,14 +740,14 @@ class SfcBuyTicket extends BaseBuyTicket {
         offerRule?.offer_type === "1" &&
         (quan_code || coupon_id || member_coupon_id)
       ) {
-        await this.cardQuanManage.updateQuanStock?.({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock?.({
           quan_stock: quanStock - needQuanNum,
           quan_flag: offerRule?.quan_flag,
           quan_value: offerRule?.quan_value,
           app_name: appFlag,
           phone: this.currentPhone,
           isPay: 1
-        });
+        }));
       }
 
       const lastRes = await this.orderManage.lastHandle({

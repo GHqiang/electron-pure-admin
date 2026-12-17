@@ -154,7 +154,7 @@
 - 8 个系列 `offerManage` 已接入会员价缓存；
 - `memberPriceMetrics` 批量上报 `/svpi/offerMetric/add`，后端已有 `offer_metric_quote`、`offer_metric_price_verify` 等表；
 - 金逸 `buyTicket` 已调用 `verifyMemberPriceAtTicket`；
-- `BaseTicketQueue` 在出票成功记录保存时调用 `invalidateMemberPriceCache({appName})` 清本机缓存；
+- `BaseTicketQueue` 在出票成功记录保存前调用 `invalidateTicketPrices` 清对应影院缓存；
 - `offerAppGate.js` 已存在，当前 key 使用 `appName`，支持 off/observe/on、并发上限、等待队列、出票优先；
 - `BaseOfferQueue` 的超时配置字符串数值化问题已经修复（之前导致毫秒级“订单报价处理超时”的回归）。
 
@@ -198,7 +198,7 @@
 | 编号 | 问题 | 现状 | 整改方向 |
 |---|---|---|---|
 | P0-1 | 应用级串行通道未启用且覆盖范围待审计 | 当前 `offerAppGate.js` 已按 `appName` 建 key（方向正确）；`offerAppGateMode=off`；仅包住队列 `orderHandle`，需审计手工/锁座/异步入口 | 保持 **app_name gate**，每个 app_name 并发=1；不使用 app_type 系列级限制；覆盖同一 app_name 下报价/锁座/提交/出票全流程；先 observe → on |
-| P0-2 | 出票成功清缓存晚于 gate 释放 | `BaseTicketQueue` 当前在 `orderHandle` 返回后 `finally` 释放 gate，之后才 `saveTicketRecord` 调 `invalidateMemberPriceCache`；同一 app_name 下一笔报价可能在失效前命中旧缓存 | 出票成功后必须在释放该 app_name gate 前完成缓存失效/额度更新，再释放租约 |
+| P0-2 | 出票成功清缓存晚于 gate 释放 | T1-3 已离线修复，合法绕过也先失效再写记录 | 真实额度与写入顺序待验 |
 | P0-3 | 全系列出票核对缺失 | 仅金逸调用 `verifyMemberPriceAtTicket`；其他 7 个系列没有 | 8 个系列接入同上下文实时真实会员价核对；**发现 diff 仅记录告警，不阻断、不重取**（已确认）；优先按座位实付明细核对（见 4.8） |
 | P0-4 | 缺少平台拉单/报价账号配置 | 没有按平台配置报价拉单账号、待出票拉单账号、报价账号的机制 | 在配置中心（服务端 + 客户端界面，见第 9 节）维护 `quotePullAccounts`（本期 1 个）/ `ticketPullAccounts`（2 个都拉）/ `quoteAccounts`（2 个都报）/ `ticketAccountRule=winner`；**待出票跨账号去重与归属判定本期必做**；报价拉单双账号合并去重后续 |
 | P0-5 | 缺少登录信息按平台配置 | 当前默认全平台可用，但没有可配置的 app_name/platform → login/card 映射 | 在配置中心维护 `loginPlatformMap`，默认 `*` 全可用；可按 app_name + platform 限定；本阶段不需要用它解决同 app_name 并发 |
@@ -220,7 +220,7 @@
 | P1-4 | `memberPriceCacheMode` 是全局配置，难按系列灰度 on | 当前全部 app_type 同为 shadow；全部 on 会影响所有系列 | 增加按 app_type/app_name 覆盖 mode/TTL（或等效灰度机制）；逐系列 shadow→on |
 | P1-5 | `offerTimeoutGuardMode=off` | 超时治理未启用；数值化 bug 已修 | **已确认直接 `on`**（不做 observe 过渡）；保留回滚开关与监控，回滚判据见 9.12 |
 | P1-6 | `offerAppGateMode=off` | 通道未启用 | 修复 P0-1/P0-2 后先 observe，再按 app_name 灰度 on |
-| P1-7 | 出票成功缓存失效顺序 | 当前在 gate 释放后 `saveTicketRecord` 才清缓存 | 把失效前置到 gate 内/释放前；按 app_name 清理；普通失败/超时不清成功缓存 |
+| P1-7 | 出票成功缓存失效顺序 | T1-3 已移至保存前并等待成功记录后释放 | 把失效前置到 gate 内/释放前；按 app_name 清理；普通失败/超时不清成功缓存 |
 
 ### 3.3 P2 / 暂缓
 
@@ -391,7 +391,7 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 
 **失效顺序（关键）**：
 
-- 当前 `BaseTicketQueue` 在 `orderHandle` 返回后 `finally` 释放 gate，之后才在 `saveTicketRecord` 中调用 `invalidateMemberPriceCache`；存在“出票成功→释放 gate→同一 app_name 下一笔报价命中旧缓存”的竞态；
+- T1-3 已离线验证。对应影院旧取价与 L0/L1 缓存均在成功记录前失效。无租约绕过时仍等待支付后更新并失效，旧在途请求不可回填。更新或记录写入失败须核对远端状态。
 - 必须在出票成功且 gate 仍被持有时完成：
   1. 清对应 app_name 缓存（及必要的本地额度更新）；
   2. 持久化/记录出票成功状态；

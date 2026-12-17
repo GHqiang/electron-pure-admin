@@ -43,7 +43,7 @@ import CardQuanManage from "./cardQuanManage";
 import PlatManage from "../platManage";
 import { syncCardAfterPayment } from "@/common/autoTicket/buyTicket/common/cardBalanceSync";
 import { dictTable } from "@/store/dictTable";
-import { verifyMemberPriceAtTicket } from "@/common/core/memberPriceService.js";
+import { compareQuoteContext, verifyMemberPriceAtTicket } from "@/common/core/memberPriceService.js";
 const dictStore = dictTable();
 
 /**
@@ -391,7 +391,16 @@ class JinyiBuyTicket extends BaseBuyTicket {
       this.logger.infoSave("座位支付总价格", { seatPayTotalPrice });
       // 出票阶段价格核对：报价时保存的会员基础价(real_member_price) vs 出票实时算价，
       // 无论后续出票成功/失败都记录核对埋点；不一致时立即失效该影院取价缓存
+      const areas = new Set(seatlableList.map(label => label.split(":")[0]));
       verifyMemberPriceAtTicket({
+        contextSame: compareQuoteContext(this.order, this.offerRule?.real_member_price, {
+          cinemaId: cinema_id,
+          scheduleId: schedule_id,
+          areaNo: areas.size === 1 ? [...areas][0] : "",
+          ticketNum: calcResult?.data?.ticket_num || ticket_num,
+          sessionId: this.currentSessionId,
+          cardId: targetCardId
+        }),
         appName: this.appFlag,
         appType: "jinyi_applet",
         quotedBasePrice: this.offerRule?.real_member_price,
@@ -653,14 +662,14 @@ class JinyiBuyTicket extends BaseBuyTicket {
       let cardBalance = null;
       if (card_id) {
         // 更新卡使用量
-        await updateCardDayUse({
+        this.trackTicketUpdate(updateCardDayUse({
           order: this.order,
           app_name: appFlag,
           card_id,
           plat_name,
           order_number,
           add_count: ticket_num
-        });
+        }));
         // 同步出票后的卡余额
         cardBalance = canUseCardList?.find(
           item => item.card_id == card_id
@@ -671,7 +680,7 @@ class JinyiBuyTicket extends BaseBuyTicket {
           cardBalance,
           paymentAmount
         });
-        syncCardAfterPayment({
+        this.trackTicketUpdate(syncCardAfterPayment({
           appFlag: this.appFlag,
           cardId: card_id,
           cardBalance,
@@ -679,18 +688,18 @@ class JinyiBuyTicket extends BaseBuyTicket {
           logger: this.logger
         }).catch(e =>
           this.logger.warn?.("出票后同步金逸卡余额异常(不影响主流程)", e)
-        );
+        ));
       }
       if (offerRule.offer_type === "1" && useQuan?.length) {
         // 更新券库存
-        this.cardQuanManage.updateQuanStock({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock({
           quan_stock: quanStock - ticket_num,
           quan_flag: offerRule.quan_flag,
           quan_desc: offerRule.quan_desc,
           quan_value: offerRule.quan_value,
           app_name: appFlag,
           phone: this.currentPhone
-        });
+        }));
       }
       // 最后处理：获取支付结果上传取票码
       const lastRes = await this.orderManage.getQrcodeUploadByPlat({
@@ -841,7 +850,7 @@ export default JinyiBuyTicket;
  * 更新卡当天使用量
  *
  * */
-const updateCardDayUse = ({
+const updateCardDayUse = async ({
   order,
   app_name,
   card_id,
@@ -851,7 +860,7 @@ const updateCardDayUse = ({
 }) => {
   let error;
   try {
-    svApi.updateDayUsage({
+    await svApi.updateDayUsage({
       app_name: app_name,
       card_id: card_id,
       add_count,

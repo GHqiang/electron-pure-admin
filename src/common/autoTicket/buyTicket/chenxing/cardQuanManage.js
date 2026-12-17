@@ -559,8 +559,8 @@ export default class CardQuanManage {
       }
       updateList.push(updateParams);
     });
-    // 批量更新券库存 + 统一触发一次规则同步（保持出票后路径异步不阻塞）
-    batchUpdateQuanStockWithSync({
+    // 批量更新券库存 + 统一触发一次规则同步（返回任务供出票结束前等待）
+    return batchUpdateQuanStockWithSync({
       list: updateList,
       app_name,
       logger: this.logger

@@ -48,6 +48,7 @@
 - **平台双账号（T0-6）**：`src/store/platTokens.js` 增加按平台→账号的凭据缓存（旧单账号字段保留）；`src/common/core/platformAccounts/` 负责账号配置读取、凭据加载、请求上下文（axios `config.__platformAccount`）、本机报价台账与待出票归属 claim；请求拦截器按账号注入凭据。`BaseOfferQueue` 按 `quoteAccounts` 逐账号报价并写 `offer_record.platform_account`；`adapterWrapper` 按 `quotePullAccounts` / `ticketPullAccounts` 分别拉单并分发 `pullAccount`；`BaseTicketQueue.handleNewOrder` 统一做待出票跨账号去重与中标账号归属判定（旧 claim 须有真实拉单来源或由新拉单印证。按真实待出票拉单账号认领，双账号配置的单一来源可立即出票。同单双来源或双账号无可靠来源时跳过并告警，报价和 is_deal 仅供排查）。`BaseBuyTicket` 用中标账号适配器视图完成平台侧全流程；`ticket_record` 同步写 `platform_account`（缺列自动降级）。**未配置账号时回退当前登录账号单账号**；新增 `/runConfig/platformAccounts` 只读接口与 3 张表可空列脚本均待部署/执行。
 - **T1-1-gate入口**：新增 `src/common/core/appGateEntry.js`，报价、提交、出票、重出、换座及辅助锁座按 `app_name` 共用入口（等待不计入报价预算，`on` 超时后未结算任务继续持有租约）。运行配置优先于字典，`on` 对参与者固定并发 1；`offerAppGateTicketEnabled` 默认 `true`（出票优先级 `-Infinity` 优先），`false` 时自动/手工出票、重出、换座及其嵌套锁座合法直通不占租约、可与报价并行，报价和独立锁座仍参与；`observe` 不阻塞，`off` 直通。
 - **T1-2 gate 等待控制**：observe 热切 on 后，旧租约释放按剩余活跃数唤醒等待者。on 申请时读取 gate.maxWaitMs（0 不限）、gate.expireDropEnabled（默认关闭，开启后按报价截止减 minOfferHandleEndTime，自动报价保留平台豁免）和 gate.agingEnabled（默认开启）。出票最高优先，普通任务等满 10 秒优先 FIFO，其余按截止排序。申请异常或无有效租约一律拒绝。超限、剩余时间不足、申请异常分别记 gate_wait_timeout、gate_offer_expired、gate_acquire_error。报价按账号写失败，出票保留防重并写失败转人工，换座取码返回失败事件，继续下一单。手工直调与独立锁座入口记录并抛错。
+- **T1-3 出票成功失效**：八系列按原支付条件更新卡用量、余额和券库存，BaseBuyTicket 返回前等待结算。BaseTicketQueue 收到成功后清目标 app_name 的旧取价缓存与会员价 L0/L1，等待记录写入并标记 ticketed 后释放。直调与出票绕过同样失效。会员价在途请求按影院代次隔离。普通失败或超时不清，已确认同上下文 diff 独立立即清该影院会员价缓存。
 - **T1-1a-登录映射**：仅新客户端消费运行配置 `loginPlatformMap`（默认 `{"*":"*"}` 保持原共享实例行为，不改服务端登录可见性）。按 `app_name` 解析映射（精确平台优先于 `*`），基于 `login_record.id` 严格匹配，显式无匹配/非法配置/缺失稳定 `id` 均 fail-closed 并提示；受限订单通过 `createOrderCinemaApi` / `bindOrderCinemaApi` 使用独立隔离影院 API 实例（含 4 系列延迟 manager 绑定及小号锁座隔离），覆盖报价、提交前复核、出票、换号、辅助锁座、手工入口及 8 系列真实请求拦截器与重试/刷新链路，不放宽原有用户隔离与 `need_unsplit_login` 语义。
 - **gate 容量数据采集（T0-7，observe）**：`src/common/core/offerAppGate.js` 在获得/释放 lease 时按 `app_name` 采集到达次数/到达率、服务时长（`gateHoldMs`/`serviceMs`）p50/p95/max、等待时长（`gateWaitMs`）分位数、排队过期率、出票占用 gate 时长（当日/窗口占比）与并发/等待峰值；`getOfferAppGateCapacityStats(appName?)` 输出单 app/全部 app 指标，`getOfferAppGateStats()` 旧字段保留并带 `byApp`。报价 `BaseOfferQueue` 传 `kind=offer` / `deadlineAt=offer_end_time`，出票 `BaseTicketQueue` 传 `kind=ticket`；开关走运行配置 `observe.gateStatsEnabled`（默认 true）。采集不阻塞、不改优先级/并发/等待队列；observe 实际等待/过期为 0，on 采真实等待，拒绝计等待不计持有，rejected 分列超限与截止放弃，queueExpired 仅统计实际排队跨过报价截止。observe 的零等待、零过期、零队列峰值不能作为放量依据。D-02 要求真实 on 试点前先完成 observe 容量评估，按目标 app_name 配置正的 gate.maxWaitMs、过期放弃策略及准入和回滚阈值。默认等待上限 0、过期放弃关闭不代表达标。只选一个 app_name 实测 on 的等待、过期率、队列峰值、报价成功率与超时率，全部达标后才可扩大灰度，超限立即回滚。无 DDL/接口/字典变更。
 - **双活人工 runbook（T0-8）**：两台 Windows 设备按 `activeAppTypes` 互斥分工，每个 `app_type` 仅一台设备一个实例运行；本轮不做自动接管。实例心跳/归属复用 `run_instance`（`runConfig.pull` 60 秒刷新 `last_seen_at`，10 分钟活跃窗口），同 `app_type` 多活跃实例在 `/runConfig/pull`/`/instances` 返回 `conflicts`，客户端配置页 warning 横幅 + console 告警 + `reportConflicts` 节流 10 分钟的 `logUpload` 留痕，**只告警不阻断启动/配置应用/业务**。人工接管硬闸门是确认旧机已停止写入（失联/心跳超时不等于停机），完整步骤/回切/冲突处置/演练记录见 [`doc/runbooks/2026-12-16-双活人工接管runbook.md`](../runbooks/2026-12-16-双活人工接管runbook.md)；离线接口级冲突演练 25 项通过，真实双机接管演练待本地维护窗口执行。无 DDL/接口/字典变更。
@@ -156,8 +157,8 @@
 
 > 仅保留最近 5 条，历史见 doc/changes。
 
+- [T1-3 出票成功失效前置](../changes/2026-12-17-T1-3-出票成功失效前置.md)
 - [T1-2-gate等待控制](../changes/2026-12-17-T1-2-gate等待控制.md)
 - [T1-1a-登录映射](../changes/2026-12-17-T1-1a-登录映射.md)
 - [T1-1-gate入口](../changes/2026-12-17-T1-1-gate入口.md)
 - [阶段二提交复核](../changes/2026-12-17-阶段二提交复核.md)
-- [按拉单账号认领](../changes/2026-12-17-R06-按拉单账号归属.md) — 确认与出票前校验归属，仅冲突或缺证时转人工。

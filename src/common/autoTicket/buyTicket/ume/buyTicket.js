@@ -1026,7 +1026,7 @@ export default class UmeBuyTicket extends BaseBuyTicket {
           card_id: card_id,
           add_count: ticket_num,
           plat_name
-        });
+        }).catch(() => this.logger.warnSave("支付后卡用量更新异常，请人工核对"));
         this.logger.infoSave("支付卡信息", {
           cardId: card_id,
           cardNo: cardNum,
@@ -1034,7 +1034,7 @@ export default class UmeBuyTicket extends BaseBuyTicket {
           paymentAmount
         });
         // 同步出票后的卡余额
-        syncCardAfterPayment({
+        this.trackTicketUpdate(syncCardAfterPayment({
           appFlag: this.appFlag,
           cardId: card_id,
           cardBalance: cardBalance / 100,
@@ -1042,7 +1042,7 @@ export default class UmeBuyTicket extends BaseBuyTicket {
           logger: this.logger
         }).catch(e =>
           this.logger.warn?.("出票后同步UME卡余额异常(不影响主流程)", e)
-        );
+        ));
       }
       if (offerRule.offer_type === "1" && useQuan?.length) {
         this.logger.infoSave("UME 出票成功，准备更新券库存", {
@@ -1054,14 +1054,14 @@ export default class UmeBuyTicket extends BaseBuyTicket {
           phone: this.curPhone
         });
         // 更新券库存
-        this.cardQuanManage.updateQuanStock({
+        this.trackTicketUpdate(this.cardQuanManage.updateQuanStock({
           quan_stock: quanStock - ticket_num,
           quan_flag: offerRule.quan_flag,
           quan_value: offerRule.quan_value,
           app_name: appFlag,
           phone: this.curPhone,
           isPay: 1
-        });
+        }));
       }
       // 最后处理：获取支付结果上传取票码
       const lastRes = await this.orderManage.lastHandle({
