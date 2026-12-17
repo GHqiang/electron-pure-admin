@@ -1,5 +1,6 @@
 <script setup>
 import { dualRun } from "@/common/core/dualPolicy";
+import { loginWithDualSession } from "@/common/core/dualSession";
 import Motion from "./utils/motion";
 import { useRouter } from "vue-router";
 import { message } from "@/utils/message";
@@ -198,19 +199,29 @@ const onLogin = async formEl => {
           password: "admin123"
         });
         if (res.success) {
-          const loginRes = await svApi.login({
-            name: ruleForm.username,
-            pwd: ruleForm.password
-          });
-          if (!dualRun) console.log("loginRes", JSON.parse(JSON.stringify(loginRes)));
+          let loginRes;
+          if (dualRun) {
+            const sessionResult = await loginWithDualSession({
+              name: ruleForm.username,
+              pwd: ruleForm.password,
+              api: svApi
+            });
+            loginRes = sessionResult.loginRes;
+            if (!sessionResult.allowed) {
+              removeToken();
+              message("仅允许 user 9 / user 10 登录验证客户端", { type: "error" });
+              loading.value = false;
+              return;
+            }
+          } else {
+            loginRes = await svApi.login({
+              name: ruleForm.username,
+              pwd: ruleForm.password
+            });
+            console.log("loginRes", JSON.parse(JSON.stringify(loginRes)));
+          }
           let rule = loginRes.data?.user?.rule;
           let user_id = loginRes.data?.user?.user_id;
-          if (dualRun && !["9", "10"].includes(String(user_id))) {
-            removeToken();
-            message("仅允许 user 9 / user 10 登录验证客户端", { type: "error" });
-            loading.value = false;
-            return;
-          }
           tokens.setSelfPlatToken(loginRes.data);
           await svApi.updateUser({
             login_time: getCurrentTime(),
@@ -263,7 +274,12 @@ const onLogin = async formEl => {
         }
         loading.value = false;
       } catch (error) {
-        useUserStoreHook().logOut();
+        if (dualRun) {
+          removeToken();
+          tokens.removeSelfPlatToken();
+        } else {
+          useUserStoreHook().logOut();
+        }
         loading.value = false;
       }
     }

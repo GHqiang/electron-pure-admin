@@ -7,19 +7,37 @@ import { getTicketQueue } from "@/common/autoTicket/comTicketHandle";
 import { clearQueueSnapshot } from "@/common/queueRestore";
 import { activeRows, assertReady, clearReadiness, identity, preflight } from "./dualRun";
 import { configured, dualRun, platforms, requireRun } from "./dualPolicy";
-import { getPullOwnerState } from "./pullOwner/pullOwnerState";
+import * as pullOwnerState from "./pullOwner/pullOwnerState";
 import { orderLogins } from "./loginMapping";
 import { audit } from "./dualAudit";
 
 // One controller per renderer, independent of page mount and keep-alive.
-export const validation = reactive({ status: "未开始", busy: false, report: "" });
+export const validation = reactive({ status: "未开始", busy: false, report: "", roles: "" });
 let generation = 0;
 let monitor;
 let queues = [];
+let roleRefreshInflight = false;
+
+function releaseOwners() {
+  if (typeof pullOwnerState.releaseAllPullOwnerRoles === "function") {
+    return pullOwnerState.releaseAllPullOwnerRoles(platforms);
+  }
+  if (typeof pullOwnerState.releasePullOwnerRole === "function") {
+    return Promise.all(platforms.map(plat => pullOwnerState.releasePullOwnerRole(plat)));
+  }
+  return Promise.resolve();
+}
+
+function formatLiveRoles() {
+  return platforms
+    .map(plat => plat + "=" + (pullOwnerState.getPullOwnerState(plat)?.role || "none"))
+    .join(", ");
+}
 
 function stopAll(failed) {
   generation++;
   clearInterval(monitor);
+  roleRefreshInflight = false;
   clearReadiness();
   const retry = [];
   for (const q of queues.slice().reverse()) {
@@ -27,7 +45,10 @@ function stopAll(failed) {
   }
   queues = retry;
   try { clearQueueSnapshot(); } catch { failed = true; }
+  // 暂停或异常时立即释放本实例持有的拉单 owner 锁，避免同机另一运行窗口静默停单
+  Promise.resolve(releaseOwners()).catch(() => {});
   validation.report = "";
+  validation.roles = "";
   validation.status = failed ? "异常" : "已暂停";
   audit({}, "validation", { result: failed ? "failed" : "paused" });
 }
@@ -93,16 +114,53 @@ export async function startValidation(checkOnly = false) {
     const check = () => {
       for (const plat of platforms) {
         assertReady(plat);
-        const state = getPullOwnerState(plat);
-        requireRun(state.mode === "on" && ["owner","subscriber"].includes(state.role), "owner 不可用");
+        const state = pullOwnerState.getPullOwnerState(plat);
+        requireRun(state.mode === "on" && ["owner", "subscriber"].includes(state.role), "owner 不可用");
       }
       activeRows();
       requireRun(tickets.every(q => q.isStart) && pulls.every(q => q.isRunning), "队列已停止");
+      validation.roles = formatLiveRoles();
+    };
+    const refreshRoles = async () => {
+      if (roleRefreshInflight || typeof pullOwnerState.ensurePullOwnerRole !== "function") return;
+      roleRefreshInflight = true;
+      try {
+        for (const plat of platforms) {
+          if (generation !== current) return;
+          const prevRole = pullOwnerState.getPullOwnerState(plat)?.role || "";
+          const next = await pullOwnerState.ensurePullOwnerRole(plat, true);
+          if (generation !== current) return;
+          if (!next || next.mode !== "on" || !["owner", "subscriber"].includes(next.role)) {
+            fail();
+            return;
+          }
+          if (prevRole && next.role !== prevRole) {
+            audit({ plat_name: plat }, "owner", { result: next.role });
+          }
+        }
+        if (generation === current) {
+          validation.roles = formatLiveRoles();
+        }
+      } catch {
+        if (generation === current) fail();
+      } finally {
+        roleRefreshInflight = false;
+      }
     };
     check();
     validation.status = "运行中";
+    let ticks = 0;
     monitor = setInterval(() => {
-      try { check(); } catch { fail(); }
+      try {
+        check();
+      } catch {
+        fail();
+        return;
+      }
+      ticks += 1;
+      if (ticks % 3 === 0) {
+        Promise.resolve(refreshRoles()).catch(() => {});
+      }
     }, 2000);
   } catch (error) {
     if (generation === current) {
@@ -116,7 +174,10 @@ export async function startValidation(checkOnly = false) {
       }
     }
   } finally {
-    if (generation !== current || checkOnly) clearReadiness();
+    if (generation !== current || checkOnly) {
+      clearReadiness();
+      await Promise.resolve(releaseOwners()).catch(() => {});
+    }
     validation.busy = false;
   }
 }

@@ -409,6 +409,7 @@ const release = (plat: string) => {
     console.error(`[拉单owner] 释放锁失败 ${plat}`, error);
   }
   owned.delete(plat);
+  states.delete(plat);
   console.warn(`[拉单owner] 已释放 owner：${plat}`);
 };
 

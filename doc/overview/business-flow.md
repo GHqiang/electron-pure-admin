@@ -6,7 +6,7 @@
 
 ## 1. 全链路概览
 
-> [双机专用构建（R3 离线验包，未放行）](../changes/2026-12-17-user9-user10-双设备实跑准备.md) 限定 `mayi`/`mangguo` 两平台与 SFC/Wanda/UME H5/凤凰四系列，经 `ValidationPanel.vue` / `validationQueues.js` 预检启停；纯通配跨绑定，按券型、库存和基础顺序选择出票登录，凤凰持卡会员价优先取持卡登录；平台账号按待出票真实来源确定，换号不换平台账号。受服务端单会话互踢与明文日志两项阻断制约，生产未验未放行。
+> [双机专用构建（R4 代码/验包完成，待生产服务端部署与现场闸门）](../changes/2026-12-17-user9-user10-双设备实跑准备.md) 限定 `mayi`/`mangguo` 两平台与 SFC/Wanda/UME H5/凤凰四系列，经 `dualSession.js` 走 opt-in 多会话登录/单窗登出与 401 隔离，经 `ValidationPanel.vue` / `validationQueues.js` 预检启停并在暂停时自动释放拉单 owner 锁、支持同机另一运行窗口重新选主或安全停机；纯通配跨绑定，按券型、库存和基础顺序选择出票登录，凤凰持卡会员价优先取持卡登录；平台账号按待出票真实来源确定，换号不换平台账号。服务端多会话与脱敏代码已完成（`auto-ticket-service dev @ b055574`），待生产执行 DDL、部署服务端及完成现场闸门后实跑。
 
 ```
 【平台层】拉单(fetchOrders) → 入队(handleNewOrder) → 调度派单(tryStartOne)

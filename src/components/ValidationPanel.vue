@@ -13,9 +13,11 @@
         type="danger" @click="pauseValidation()">暂停验证</el-button>
     </div>
     <p v-if="state.status === '已暂停'">请等待技术确认后再继续。</p>
+    <p>同设备两窗口请按手册同步暂停或继续；暂停本窗口会自动释放拉单归属。</p>
     <details>
       <summary>技术核对</summary>
       <p>实例 {{ instance }}</p>
+      <p v-if="state.roles">当前归属 {{ state.roles }}</p>
       <el-button v-if="['未开始','已暂停'].includes(state.status)" :disabled="state.busy"
         @click="startValidation(true)">双机预检（不启动队列）</el-button>
       <p>{{ state.report }}</p>

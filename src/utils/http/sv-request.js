@@ -1,4 +1,5 @@
 import { dualRun } from "@/common/core/dualPolicy";
+import { cleanupCurrentWindowSession } from "@/common/core/dualSession";
 // src/utils/axiosInstance.js
 
 import axios from "axios";
@@ -42,6 +43,7 @@ const NOTIFY_COOLDOWN_MS = 5 * 60 * 1000;
 let serviceDownCount = 0;
 let lastNotifyTime = 0;
 let hasLoggedOut = false; // 防止重复触发退出登录
+let hasAuthExpired = false; // 防止并发请求重复触发 401 清理与刷新
 
 /**
  * 检测是否为服务不可用的状态码
@@ -107,10 +109,10 @@ const handleServiceDown = (status, statusText) => {
 instance.interceptors.request.use(
   config => {
     if (config.url.indexOf("/svpi/") !== -1) {
-      // 自身平台接口添加token
+      // 自身平台接口添加token（若调用方显式指定 Authorization 则尊重之）
       const token = tokens.selfToken || localStorage.getItem("selfToken") || "";
       // console.log("token", token);
-      if (token) {
+      if (token && !config.headers.Authorization) {
         config.headers.Authorization = `Bearer ${token}`;
       }
       // 生产环境不会跨域
@@ -152,8 +154,35 @@ instance.interceptors.response.use(
       isErrorByLieRen &&
       !whitelistSp.some(item => response.config.url.includes(item))
     ) {
-      console.warn("接口响应失败", data);
+      if (dualRun) {
+        console.warn("接口响应失败", {
+          code: data?.code,
+          errCode: data?.errCode
+        });
+      } else {
+        console.warn("接口响应失败", data);
+      }
       if (data.errCode === 401) {
+        if (response.config?.skipAuthExpired === true) {
+          return Promise.reject(data);
+        }
+        if (dualRun) {
+          if (!hasAuthExpired) {
+            hasAuthExpired = true;
+            // 仅停本窗口队列、释放本窗口 owner 锁并清本窗口本地凭据，不触碰同账号其他窗口
+            cleanupCurrentWindowSession({ revokeServer: false });
+            ElMessage({
+              type: "error",
+              message: "当前窗口登录已失效，请重新登录",
+              center: true,
+              duration: 5 * 1000,
+              onClose: () => {
+                location.reload();
+              }
+            });
+          }
+          return Promise.reject(data);
+        }
         ElMessage({
           type: "error",
           message: "登录失效，请重新登录",

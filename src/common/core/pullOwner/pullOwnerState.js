@@ -14,6 +14,7 @@ const ROLE_TTL_MS = 15 * 1000;
 
 const state = new Map();
 const inflight = new Map();
+const releasing = new Map();
 const activePlats = new Set();
 
 const ipcInvoke = (channel, params) => {
@@ -85,6 +86,10 @@ export const refreshPullOwnerRole = async plat => {
  */
 export const ensurePullOwnerRole = async (plat, force = false) => {
   const key = String(plat);
+  const pendingRelease = releasing.get(key);
+  if (pendingRelease) {
+    await pendingRelease.catch(() => {});
+  }
   const cur = state.get(key);
   if (!force && cur && Date.now() - cur.resolvedAt < ROLE_TTL_MS) return cur;
   const running = inflight.get(key);
@@ -95,6 +100,34 @@ export const ensurePullOwnerRole = async (plat, force = false) => {
   inflight.set(key, promise);
   return promise;
 };
+
+/**
+ * 主动释放本实例持有的指定平台 owner 锁并清空本地角色缓存（暂停/异常/预检结束时调用）
+ * @param {string} plat 平台名
+ */
+export const releasePullOwnerRole = async plat => {
+  const key = String(plat || "");
+  if (!key) return { ok: true };
+  state.delete(key);
+  inflight.delete(key);
+  const existing = releasing.get(key);
+  if (existing) return existing;
+  const promise = ipcInvoke("pull-owner:release", { plat: key })
+    .catch(() => ({ ok: false }))
+    .finally(() => {
+      if (releasing.get(key) === promise) releasing.delete(key);
+    });
+  releasing.set(key, promise);
+  return promise;
+};
+
+/** 批量释放多个平台的 owner 锁 */
+export const releaseAllPullOwnerRoles = (plats = []) =>
+  Promise.all(
+    [...new Set((plats || []).filter(Boolean))].map(plat =>
+      releasePullOwnerRole(plat)
+    )
+  );
 
 /** 已登记的平台列表（诊断用） */
 export const getRegisteredPullOwnerPlatforms = () => [...activePlats];

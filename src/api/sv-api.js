@@ -4,10 +4,15 @@
 
 import axios from "@/utils/http/sv-request";
 
-// 登录
+// 登录（老客户端兼容）
 const login = params => axios.get("/svpi/users/login", { params });
-// 退出登录
+// 新客户端多会话登录（POST body，不覆盖服务端 users.token，不影响老客户端）
+const sessionLogin = params => axios.post("/svpi/users/sessionLogin", params);
+// 退出登录（老客户端兼容）
 const logout = params => axios.get("/svpi/users/logout", { params });
+// 新客户端单会话退出（仅吊销当前窗口会话 jti，不影响同账号其他窗口）
+const sessionLogout = (params = {}, config = {}) =>
+  axios.post("/svpi/users/sessionLogout", params, { silent: true, ...config });
 // 更新用户信息
 const updateUser = params => axios.post("/svpi/users/update", params);
 // 获取用户列表
@@ -415,7 +420,9 @@ const svApi = {
   cancelRunCommand, // 撤销指令
   ackRunCommand, // 指令执行回执
   login,
+  sessionLogin,
   logout,
+  sessionLogout,
   updateUser,
   getUserList,
   queryAnalysis,

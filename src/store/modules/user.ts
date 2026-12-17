@@ -15,6 +15,8 @@ import {
 } from "@/api/user";
 import { useMultiTagsStoreHook } from "./multiTags";
 import { type DataInfo, setToken, removeToken, userKey } from "@/utils/auth";
+import { dualRun } from "@/common/core/dualPolicy";
+import { cleanupCurrentWindowSession } from "@/common/core/dualSession";
 
 export const useUserStore = defineStore({
   id: "pure-user",
@@ -70,8 +72,11 @@ export const useUserStore = defineStore({
           });
       });
     },
-    /** 前端登出（不调用接口） */
-    logOut() {
+    /** 前端登出（dualRun 下仅吊销当前窗口多会话并清理当前窗口状态，不触碰同账号其他窗口） */
+    async logOut() {
+      if (dualRun) {
+        await cleanupCurrentWindowSession({ revokeServer: true });
+      }
       this.username = "";
       this.roles = [];
       removeToken();
