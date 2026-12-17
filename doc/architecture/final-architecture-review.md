@@ -218,7 +218,7 @@
 | P1-2 | 全量 shadow 命中率约 2% | 139/6967、200/8905；只有用户 10 新客户端参与 | 补 key 诊断字段，分析 session/card/ticket_num/场次/活动原因；TTL 300 秒实验；不要贸然删除关键 key 维度 |
 | P1-3 | ticket_num 是否必须在 key 中未逐系列验证 | 当前所有系列 key 都含 `ticket_num`；凤凰/H5UME/SFC/金逸有按票数选座、折单或 promo 校验依赖 | 先保留；逐系列 shadow 对比不同 ticket_num 的真实会员价；验证过的系列（优先 Wanda/辰星/LMA）再评估移除，不能全局删 |
 | P1-4 | `memberPriceCacheMode` 是全局配置，难按系列灰度 on | 当前全部 app_type 同为 shadow；全部 on 会影响所有系列 | 增加按 app_type/app_name 覆盖 mode/TTL（或等效灰度机制）；逐系列 shadow→on |
-| P1-5 | `offerTimeoutGuardMode=off` | 超时治理未启用；数值化 bug 已修 | **已确认直接 `on`**（不做 observe 过渡）；保留回滚开关与监控，回滚判据见 9.12 |
+| P1-5 | `offerTimeoutGuardMode=off` | T1-6 已离线实现 runConfig 覆盖消费、全系列阶段拦截、监控统计与 §9.12 回滚评估（默认仍 off，未改字典、未硬编码开启） | 按 D-05 边界：离线能力已就绪；真实配置发布、`on` 启用与 §9.12 指标观测待运维验收，保留热回滚与止血顺序 |
 | P1-6 | `offerAppGateMode=off` | 通道未启用 | 修复 P0-1/P0-2 后先 observe，再按 app_name 灰度 on |
 | P1-7 | 出票成功缓存失效顺序 | T1-3 已移至保存前并等待成功记录后释放 | 把失效前置到 gate 内/释放前；按 app_name 清理；普通失败/超时不清成功缓存 |
 
@@ -774,9 +774,9 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 - 明细缺失时回退总价口径，并在 `offer_metric_price_verify` 记录所用口径（`verify_method`）；
 - 仅告警不阻断（决策 4）。
 
-### 9.12 `offerTimeoutGuardMode` 回滚判据（结论）
+### 9.12 `offerTimeoutGuardMode` 回滚判据（结论，T1-6 已离线实现）
 
-现有配置项：`offerTimeoutGuardMode`、`offerTimeoutGuardApps`（空或 `*` 表示全部 app 生效，可按 app_name 名单收窄）、`offerSubmitReserveMs`（默认 2000，上限为超时的一半）、`offerHandleTimeout`。
+现有配置项：`offerTimeoutGuardMode`、`offerTimeoutGuardApps`（空或 `*` 表示全部 app 生效，可按 app_name 名单收窄）、`offerSubmitReserveMs`（默认 2000，上限为超时的一半）、`offerHandleTimeout`。T1-6 已通过 `offerTimeoutGuard.js` 接入 `runConfig` 覆盖消费、全局与单 `app_name` 监控统计及下表判据评估（默认保持 `off`，不改字典、不硬编码开启；真实配置发布与开启待运维验收）。
 
 回滚判据（相对开启前基线，全局与单 app_name 双重评估）：
 

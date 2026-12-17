@@ -42,6 +42,11 @@ import {
   countFetchFailLogs
 } from "./fetchAlarmMonitor.js";
 import { enterAppGate, releaseAfterWork, withAppGate } from "./appGateEntry";
+import {
+  resolveOfferTimeoutGuardConfig,
+  resolveOfferHandleTimeout,
+  recordOfferTimeoutGuardOutcome
+} from "./offerTimeoutGuard";
 import { checkFilmBlocked } from "@/utils/blockedFilm.js";
 // T0-5 拉单 owner 本机分发（off 模式无任何副作用）
 import {
@@ -519,86 +524,75 @@ export default class BaseOfferQueue {
   /**
    * 获取指定系列的报价超时时间（毫秒）
    * 优先级：平台级 features.offerHandleTimeout（最高，如麻花 120s）>
+   *         runConfig 局部覆盖（instance/app_name/app_type/device）>
    *         系列级 bigChainSeriesTimeout[sk]（大连锁专属，如万达 60s）>
-   *         全局 offerHandleTimeout 字典 > 默认 15s
-   * 与 _getSeriesConcurrencyLimit 对称设计，复用同一套字典配置范式
+   *         runConfig 全局覆盖 > 全局 offerHandleTimeout 字典 > 默认 30s
    * @param {string} [sk] - 系列标识（app_name / app_type_code 等）
+   * @param {Object} [order] - 当前订单（可选，用于读取 app_name / app_type）
    * @returns {number} 报价超时时间（毫秒）
    */
-  _getSeriesTimeout(sk) {
-    // ① 平台级硬编码覆盖（最高优先级，不影响现有麻花 120s 等配置）
+  _getSeriesTimeout(sk, order = null) {
     const platformTimeout =
       this.platformAdapter?.config?.features?.offerHandleTimeout;
-    if (platformTimeout != null) {
-      const platformMs = Number(platformTimeout);
-      if (Number.isFinite(platformMs) && platformMs > 0) return platformMs;
-    }
-
-    // ② 系列级字典覆盖：解析 bigChainSeriesTimeout JSON map，如 {"wanda":60000}
     const bigChainTimeoutConfig = dictStore.dictInfo.bigChainSeriesTimeout;
-    if (bigChainTimeoutConfig) {
-      const configMap = this._parseDictJsonMap(
-        "bigChainSeriesTimeout",
-        bigChainTimeoutConfig
-      );
-      if (
-        configMap &&
-        sk &&
-        configMap[sk] != null &&
-        typeof configMap[sk] === "number" &&
-        configMap[sk] > 0
-      ) {
-        return configMap[sk];
-      }
-    }
-
-    // ③ 全局字典 offerHandleTimeout，兜底 30 秒（与生产配置一致）
-    // sys_dict.dict_value 是 varchar，必须转成 number：否则 orderHandle 中
-    // singleOfferStartAt + offerHandleTimeout 会变成字符串拼接，setTimeout 溢出为 1ms 立即超时。
-    const configured = Number(dictStore.dictInfo.offerHandleTimeout);
-    if (!Number.isFinite(configured) || configured <= 0) {
+    const bigChainTimeoutMap = bigChainTimeoutConfig
+      ? this._parseDictJsonMap("bigChainSeriesTimeout", bigChainTimeoutConfig)
+      : null;
+    const appName = order?.app_name || order?.appName || sk || "";
+    const appType =
+      (appName && GET_APP_INFO(appName)?.app_type_code) ||
+      order?.app_type_code ||
+      "";
+    const resolved = resolveOfferHandleTimeout({
+      appName,
+      appType,
+      seriesKey: sk,
+      platformTimeout,
+      bigChainTimeoutMap,
+      dictInfo: dictStore.dictInfo,
+      defaultTimeout: DICT_FALLBACK.offerHandleTimeout
+    });
+    if (resolved.usedFallback) {
       this._warnDictFallbackOnce(
         "offerHandleTimeout",
         DICT_FALLBACK.offerHandleTimeout
       );
-      return DICT_FALLBACK.offerHandleTimeout;
     }
-    return configured;
+    return resolved.timeoutMs;
   }
 
   /**
-   * 报价超时治理开关：字典 offerTimeoutGuardMode=on 即启用；
+   * 解析当前订单的超时守卫运行配置（T1-6：runConfig 覆盖 > sys_dict > 默认 off）
+   */
+  _resolveOfferTimeoutGuard(order, timeoutMs = DICT_FALLBACK.offerHandleTimeout) {
+    const appName = order?.app_name || order?.appName || "";
+    const appType =
+      (appName && GET_APP_INFO(appName)?.app_type_code) ||
+      order?.app_type_code ||
+      "";
+    return resolveOfferTimeoutGuardConfig({
+      appName,
+      appType,
+      timeoutMs,
+      dictInfo: dictStore.dictInfo
+    });
+  }
+
+  /**
+   * 报价超时治理开关：runConfig / 字典 offerTimeoutGuardMode=on 即启用；
    * offerTimeoutGuardApps 为空或包含 "*" 时对所有 app 生效（统一开启无需列全 app_name），
    * 配置了具体名单时仅名单内 app 生效。默认 off（行为与旧版一致）。
    */
   _isOfferTimeoutGuardEnabled(order) {
-    const mode = String(dictStore.dictInfo?.offerTimeoutGuardMode ?? "off")
-      .trim()
-      .toLowerCase();
-    if (mode !== "on") return false;
-    const appsRaw = String(
-      dictStore.dictInfo?.offerTimeoutGuardApps ?? ""
-    ).trim();
-    // 统一开启：mode=on 且未配置名单 / 配置 * 时对所有 app 生效
-    if (!appsRaw || appsRaw === "*") return true;
-    const apps = appsRaw
-      .split(",")
-      .map(item => item.trim())
-      .filter(Boolean);
-    if (!apps.length) return false;
-    const appName = order?.app_name || order?.appName || "";
-    return apps.includes("*") || (!!appName && apps.includes(appName));
+    return this._resolveOfferTimeoutGuard(order).enabled;
   }
 
   /**
    * 提交阶段预留预算（毫秒）：给 submitOffer 等尾部步骤留时间，
    * 取价/锁座不得超过 deadlineAt - reserve；默认 2000，最多占超时的一半
    */
-  _getOfferSubmitReserveMs(timeoutMs) {
-    const raw = Number(dictStore.dictInfo?.offerSubmitReserveMs);
-    const configured = Number.isFinite(raw) && raw >= 0 ? raw : 2000;
-    const maxReserve = Math.max(0, Math.floor(Number(timeoutMs) / 2));
-    return Math.min(configured, maxReserve);
+  _getOfferSubmitReserveMs(timeoutMs, order = null) {
+    return this._resolveOfferTimeoutGuard(order, timeoutMs).configuredReserveMs;
   }
 
   /**
@@ -1178,8 +1172,9 @@ export default class BaseOfferQueue {
         const minOfferHandleEndTime = dictStore.dictInfo.minOfferHandleEndTime;
         // 提前计算系列标识，供后续并发控制、超时配置、诊断日志统一使用
         const sk = this.getSeriesKey(order);
-        // 报价超时：平台级硬编码 > 系列级 bigChainSeriesTimeout > 全局 offerHandleTimeout > 默认 15s
-        const offerHandleTimeout = this._getSeriesTimeout(sk);
+        // 报价超时：平台级硬编码 > runConfig 局部 > bigChainSeriesTimeout > runConfig 全局 > 字典 > 默认 30s
+        const offerHandleTimeout = this._getSeriesTimeout(sk, order);
+        let guardEnabledForRecord = false;
         const skipDeadlineCheck = this._shouldSkipOfferEndTimeCheck();
         if (
           !skipDeadlineCheck &&
@@ -1242,55 +1237,110 @@ export default class BaseOfferQueue {
           // 超时保护：超过 offerHandleTimeout 直接结束，不再等待报价结果
           // 若 submitOffer 已在超时前发出，singleOffer 内部会在完成后自行补写成功报价记录
           // 超时治理开启时：处理预算从 orderHandle 入口起算（含平台已报价检查），并预留提交预算
-          const timeoutGuardEnabled = this._isOfferTimeoutGuardEnabled(order);
+          const guardConfig = this._resolveOfferTimeoutGuard(
+            order,
+            offerHandleTimeout
+          );
+          const timeoutGuardEnabled = guardConfig.enabled;
+          guardEnabledForRecord = timeoutGuardEnabled;
           const singleOfferStartAt = timeoutGuardEnabled
             ? orderHandleStartAt
             : Date.now();
           const offerDeadlineAt = singleOfferStartAt + offerHandleTimeout;
           const submitReserveMs = timeoutGuardEnabled
-            ? this._getOfferSubmitReserveMs(offerHandleTimeout)
+            ? guardConfig.submitReserveMs
             : 0;
           const priceDeadlineAt = offerDeadlineAt - submitReserveMs;
           const timeoutFlag = { value: false };
           let timeoutTimer = null;
           const gateMode = gateLease.mode;
-          pendingOffer = this.singleOffer({
-            gateLease,
-            order,
-            offerList: [], // 动态调价暂时不用先传空
-            logger,
-            timeoutFlag,
-            deadlineAt: offerDeadlineAt,
-            priceDeadlineAt,
-            timeoutGuardEnabled,
-            queueWaitMs,
-            gateWaitMs: gateLease ? gateLease.waitedMs : null,
-            gateMode,
-            gateStartedAt: gateLease?.startedAt ?? null
-          });
-          offerResult = await Promise.race([
-            pendingOffer,
-            new Promise(resolve => {
-              timeoutTimer = setTimeout(
-                () => {
-                  timeoutFlag.value = true;
-                  timeoutFlag.timeoutAt = Date.now();
-                  logger.errorSave("订单报价处理超时");
-                  resolve();
-                },
-                Math.max(0, offerDeadlineAt - Date.now())
-              );
-            })
-          ]);
-          if (timeoutTimer) clearTimeout(timeoutTimer);
+          const nowBeforeOffer = Date.now();
+          if (timeoutGuardEnabled && nowBeforeOffer >= priceDeadlineAt) {
+            const reserveTriggered =
+              submitReserveMs > 0 && nowBeforeOffer < offerDeadlineAt;
+            logger.errorSave("报价处理超时，取价预算耗尽", {
+              stage: "pre_offer_budget",
+              offer_handle_timeout_ms: offerHandleTimeout,
+              submit_reserve_ms: submitReserveMs,
+              elapsed_ms: nowBeforeOffer - singleOfferStartAt,
+              reserve_triggered: reserveTriggered
+            });
+            offerResult = {
+              err_msg: "报价处理超时，取价预算耗尽",
+              guardIntercepted: true,
+              reserveTriggered,
+              interceptStage: "pre_offer_budget"
+            };
+          } else {
+            pendingOffer = this.singleOffer({
+              gateLease,
+              order,
+              offerList: [], // 动态调价暂时不用先传空
+              logger,
+              timeoutFlag,
+              deadlineAt: offerDeadlineAt,
+              priceDeadlineAt,
+              submitReserveMs,
+              timeoutGuardEnabled,
+              queueWaitMs,
+              gateWaitMs: gateLease ? gateLease.waitedMs : null,
+              gateMode,
+              gateStartedAt: gateLease?.startedAt ?? null
+            });
+            offerResult = await Promise.race([
+              pendingOffer,
+              new Promise(resolve => {
+                timeoutTimer = setTimeout(
+                  () => {
+                    timeoutFlag.value = true;
+                    timeoutFlag.timeoutAt = Date.now();
+                    logger.errorSave("订单报价处理超时");
+                    resolve();
+                  },
+                  Math.max(0, offerDeadlineAt - Date.now())
+                );
+              })
+            ]);
+            if (timeoutTimer) clearTimeout(timeoutTimer);
+          }
           const singleOfferDurationMs = Date.now() - singleOfferStartAt;
+          if (!this.isTestOrder) {
+            const appNameForMetric = order.app_name || order.appName || "";
+            const appTypeForMetric =
+              (appNameForMetric &&
+                GET_APP_INFO(appNameForMetric)?.app_type_code) ||
+              order.app_type_code ||
+              "";
+            recordOfferTimeoutGuardOutcome({
+              appName: appNameForMetric,
+              appType: appTypeForMetric,
+              platName: this.platName,
+              guardEnabled: timeoutGuardEnabled,
+              success: !!offerResult?.res,
+              timedOut: !!(
+                timeoutFlag.value ||
+                offerResult?.guardIntercepted ||
+                getOfferFailType(offerResult?.err_msg) === 13
+              ),
+              guardIntercepted: !!offerResult?.guardIntercepted,
+              interceptStage: offerResult?.interceptStage || "",
+              reserveTriggered: !!offerResult?.reserveTriggered,
+              submitAttempted: !!offerResult?.submitAttempted,
+              submitFailed: !!offerResult?.submitFailed,
+              durationMs: Date.now() - orderHandleStartAt
+            });
+          }
           logger.infoSave("订单报价链路竞速结果", {
             order_number: order.order_number,
             总耗时ms: Date.now() - orderHandleStartAt,
             平台已报价检查耗时ms: platformCheckDurationMs,
             报价执行净耗时ms: singleOfferDurationMs,
             超时治理: timeoutGuardEnabled ? "on" : "off",
+            超时治理来源: guardConfig.source,
             提交预留ms: submitReserveMs,
+            守卫拦截: !!offerResult?.guardIntercepted,
+            拦截阶段: offerResult?.interceptStage || "",
+            触发预留线: !!offerResult?.reserveTriggered,
             hasOfferResult: !!offerResult,
             hasSubmitResult: !!offerResult?.res,
             hasOfferRule: !!offerResult?.offerRule,
@@ -1301,7 +1351,8 @@ export default class BaseOfferQueue {
           offer_duration: Date.now() - orderHandleStartAt,
           queue_wait_ms: order._offerEnqueueAt
             ? orderHandleStartAt - order._offerEnqueueAt
-            : null
+            : null,
+          guardEnabled: guardEnabledForRecord
         });
         logger.logUpload();
         return offerResult;
@@ -1342,6 +1393,7 @@ export default class BaseOfferQueue {
     timeoutFlag,
     deadlineAt,
     priceDeadlineAt,
+    submitReserveMs = 0,
     timeoutGuardEnabled = false,
     queueWaitMs = null,
     gateWaitMs = null,
@@ -1390,10 +1442,27 @@ export default class BaseOfferQueue {
         gateStartedAt
       });
 
+      // 超时守卫在 getEndOfferPrice 阶段内主动拦截：保留拦截标记与阶段供监控聚合
+      if (result?.guardIntercepted) {
+        return {
+          offerRule: result?.offerRule,
+          err_msg: result.err_msg || "报价处理超时，取价预算耗尽",
+          err_info: result?.err_info,
+          cinemaInfo: result?.cinemaInfo,
+          cacheHit: result?.cacheHit,
+          guardIntercepted: true,
+          reserveTriggered: !!result?.reserveTriggered,
+          interceptStage: result?.interceptStage || "price_budget"
+        };
+      }
+
       // 超时检查：getEndOfferPrice 耗时过长已超时，不再继续后续提交流程
       // 清空超时时间点之前的日志，保留后半段（真实 err_msg 等）单独上传
-      if (timeoutFlag?.value) {
-        log.clearLogsBefore(timeoutFlag.timeoutAt);
+      if (
+        timeoutFlag?.value ||
+        (timeoutGuardEnabled && deadlineAt && Date.now() >= deadlineAt)
+      ) {
+        if (timeoutFlag?.timeoutAt) log.clearLogsBefore(timeoutFlag.timeoutAt);
         log.infoSave("getEndOfferPrice 完成后检测到已超时，跳过提交报价", {
           result
         });
@@ -1404,9 +1473,18 @@ export default class BaseOfferQueue {
           offerRule: result?.offerRule,
           err_msg: "报价处理超时，已跳过提交",
           cinemaInfo: result?.cinemaInfo,
-          cacheHit: result?.cacheHit
+          cacheHit: result?.cacheHit,
+          guardIntercepted: !!timeoutGuardEnabled,
+          interceptStage: timeoutGuardEnabled ? "after_price_timeout" : ""
         };
       }
+
+      const reserveTriggered = !!(
+        timeoutGuardEnabled &&
+        submitReserveMs > 0 &&
+        priceDeadlineAt &&
+        Date.now() >= priceDeadlineAt
+      );
 
       log.infoSave("getEndOfferPrice 返回", {
         order_number: order.order_number,
@@ -1477,9 +1555,12 @@ export default class BaseOfferQueue {
         hasRuleId: !!rule_id
       });
 
-      // 最终防线：提交前再次检查超时标志
-      if (timeoutFlag?.value) {
-        log.clearLogsBefore(timeoutFlag.timeoutAt);
+      // 最终防线：提交前再次检查超时标志与守卫截止时间
+      if (
+        timeoutFlag?.value ||
+        (timeoutGuardEnabled && deadlineAt && Date.now() >= deadlineAt)
+      ) {
+        if (timeoutFlag?.timeoutAt) log.clearLogsBefore(timeoutFlag.timeoutAt);
         log.infoSave("提交报价前检测到已超时，放弃提交");
         log.logUpload();
         // 透传 cinemaInfo/cacheHit：getEndOfferPrice 已成功，cinemaInfo 已解析
@@ -1487,7 +1568,10 @@ export default class BaseOfferQueue {
           offerRule,
           err_msg: "报价处理超时，已放弃提交",
           cinemaInfo: result?.cinemaInfo,
-          cacheHit: result?.cacheHit
+          cacheHit: result?.cacheHit,
+          guardIntercepted: !!timeoutGuardEnabled,
+          reserveTriggered,
+          interceptStage: timeoutGuardEnabled ? "before_submit_timeout" : ""
         };
       }
 
@@ -1525,9 +1609,23 @@ export default class BaseOfferQueue {
         return { res: { msg: "测试单暂不报价" }, offerRule };
       }
       checkLoginAccess(order);
-      const res = await platformAdapter.submitOffer(offerParams, {
-        logger: log
-      });
+      let res;
+      try {
+        res = await platformAdapter.submitOffer(offerParams, {
+          logger: log
+        });
+      } catch (submitError) {
+        log.errorSave("提交报价异常", { error: submitError });
+        return {
+          offerRule,
+          err_msg: "提交报价异常",
+          cinemaInfo: result?.cinemaInfo,
+          cacheHit: result?.cacheHit,
+          submitAttempted: true,
+          submitFailed: true,
+          reserveTriggered
+        };
+      }
       // 赋值报价返回的待确认订单id，以便出票时好反推出来报价订单号
       if (order.plat_name === "yinghuasuan" && res?.data?.quote_id) {
         order.id = res?.data?.quote_id;
@@ -1545,7 +1643,10 @@ export default class BaseOfferQueue {
           // addOrderHandleRecord 会按 getOfferFailType 归为 8（平台已报价）
           err_msg: "平台已报价",
           cinemaInfo: result?.cinemaInfo,
-          cacheHit: result?.cacheHit
+          cacheHit: result?.cacheHit,
+          submitAttempted: true,
+          submitFailed: false,
+          reserveTriggered
         };
       }
 
@@ -1563,7 +1664,7 @@ export default class BaseOfferQueue {
             cacheHit: result?.cacheHit
           },
           logger,
-          { offer_from: 2 }
+          { offer_from: 2, guardEnabled: !!timeoutGuardEnabled }
         );
       }
 
@@ -1571,7 +1672,10 @@ export default class BaseOfferQueue {
         res,
         offerRule,
         cinemaInfo: result?.cinemaInfo,
-        cacheHit: result?.cacheHit
+        cacheHit: result?.cacheHit,
+        submitAttempted: true,
+        submitFailed: !res,
+        reserveTriggered
       };
     } catch (error) {
       const loginDenied = error?.message?.startsWith("loginPlatformMap");
@@ -1795,6 +1899,20 @@ export default class BaseOfferQueue {
     } catch (error) {
       console.error("添加订单处理记录异常", error);
       log.errorSave("添加订单处理记录异常", { error });
+      if (offerResult?.res && !this.isTestOrder) {
+        const appNameForMetric = order?.app_name || order?.appName || "";
+        recordOfferTimeoutGuardOutcome({
+          appName: appNameForMetric,
+          appType:
+            (appNameForMetric && GET_APP_INFO(appNameForMetric)?.app_type_code) ||
+            order?.app_type_code ||
+            "",
+          platName: this.platName,
+          guardEnabled: !!extra.guardEnabled,
+          submitMissingAnomaly: true,
+          anomalyOnly: true
+        });
+      }
     }
   }
 

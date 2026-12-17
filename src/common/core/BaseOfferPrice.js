@@ -243,6 +243,7 @@ export default class BaseOfferPrice {
       this.priceDeadlineAt = priceDeadlineAt || deadlineAt || 0;
       this.timeoutFlag = timeoutFlag || null;
       this.deadlineGuardEnabled = !!timeoutGuardEnabled;
+      this._priceBudgetExhausted = false;
       // 会员价上下文缓存本次是否命中（部分系列 getMovieInfo 有 cardList 等副作用，需要感知后重建）
       this._memberPriceContextFromCache = false;
 
@@ -254,6 +255,10 @@ export default class BaseOfferPrice {
       bindOrderCinemaApi(this, order, checkLoginAccess(order));
       this._wrapQuoteApiCalls();
       const initMs = Date.now() - initStartedAt;
+
+      if (this.isPriceBudgetExhausted()) {
+        return this._buildTimeoutGuardIntercept(null, "before_rule_match");
+      }
 
       // 2. 获取最终匹配的报价规则
       this._quoteStage = "rule_match";
@@ -293,11 +298,22 @@ export default class BaseOfferPrice {
         return this.buildErrorResponse(offerRule);
       }
 
+      if (this.isPriceBudgetExhausted()) {
+        return this._buildTimeoutGuardIntercept(offerRule, "before_cost_price");
+      }
+
       // 3. 获取成本价
       this._quoteStage = "cost_price";
       const calcStartedAt = Date.now();
       const cost_price = await this.getCostPrice(offerRule);
       if (!cost_price) {
+        if (this._priceBudgetExhausted) {
+          if (metric) metric.priceCalcMs = Date.now() - calcStartedAt;
+          return this._buildTimeoutGuardIntercept(
+            offerRule,
+            "cost_price_budget"
+          );
+        }
         if (metric) {
           metric.failureStage = "cost_price";
           metric.priceCalcMs = Date.now() - calcStartedAt;
@@ -306,6 +322,11 @@ export default class BaseOfferPrice {
         return this.buildErrorResponse(offerRule);
       }
       offerRule.cost_price = cost_price; // 成本价
+
+      if (this.isPriceBudgetExhausted()) {
+        if (metric) metric.priceCalcMs = Date.now() - calcStartedAt;
+        return this._buildTimeoutGuardIntercept(offerRule, "before_price_calc");
+      }
 
       // 4. 计算最终报价（B钱包订单：在规则基础价上叠加 B钱包加价，下游利润加价/超限检查照常生效）
       const bWalletMarkup = this.getBWalletMarkup(order, offerRule);
@@ -387,6 +408,45 @@ export default class BaseOfferPrice {
       }
       return res;
     }
+  }
+
+  /**
+   * 取价预算是否已耗尽（仅超时守卫开启时生效；全系列通用，金逸子类保持同口径覆盖）
+   */
+  isPriceBudgetExhausted() {
+    if (!this.deadlineGuardEnabled) return false;
+    if (this.timeoutFlag?.value) return true;
+    const deadline = this.priceDeadlineAt || this.deadlineAt;
+    return !!(deadline && Date.now() >= deadline);
+  }
+
+  _buildTimeoutGuardIntercept(offerRule, stage) {
+    this._priceBudgetExhausted = true;
+    const metric = this._memberPriceQuoteMetric;
+    if (metric) metric.failureStage = "timeout_guard";
+    const now = Date.now();
+    const reserveTriggered = !!(
+      this.priceDeadlineAt &&
+      this.deadlineAt &&
+      this.priceDeadlineAt < this.deadlineAt &&
+      now >= this.priceDeadlineAt &&
+      now < this.deadlineAt
+    );
+    this.logger?.errorSave?.("报价处理超时，取价预算耗尽", {
+      stage,
+      app_name: this.appFlag,
+      deadline_at: this.deadlineAt,
+      price_deadline_at: this.priceDeadlineAt,
+      reserve_triggered: reserveTriggered
+    });
+    const res = this.buildErrorResponse(offerRule);
+    return {
+      ...res,
+      err_msg: "报价处理超时，取价预算耗尽",
+      guardIntercepted: true,
+      reserveTriggered,
+      interceptStage: stage
+    };
   }
 
   /**

@@ -47,6 +47,15 @@
       ]
     },
     {
+      "id": "offer-timeout-guard",
+      "type": "module",
+      "name": "报价超时守卫配置、监控与回滚评估",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/offerTimeoutGuard.js"
+      ]
+    },
+    {
       "id": "base-platform-adapter",
       "type": "core_base_class",
       "name": "BasePlatformAdapter",
@@ -378,6 +387,12 @@
     }
   ],
   "relations": [
+    {
+      "from": "base-offer-queue",
+      "to": "offer-timeout-guard",
+      "type": "depends_on",
+      "note": "消费 runConfig 超时守卫开关/名单/预留预算、执行拦截与 §9.12 监控采集"
+    },
     {
       "from": "clear-cache-command",
       "to": "member-price-service",

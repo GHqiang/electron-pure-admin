@@ -50,7 +50,7 @@ startProcessingQueue()  # 调度器
 
 orderHandle(order)  # 单订单报价执行
   ├ 影片全局屏蔽即时检查 — 出队执行时再校验一次（覆盖"已入队后才被屏蔽"），命中则补记丢弃证据（force）并直接跳过，不调用平台
-  ├ offerHandleTimeout 超时保护（Promise.race，默认30s，麻花平台特例120s）。**已核实修正**：竟态问题已修复——通过 `timeoutFlag`（`{value, timeoutAt}`）对象传入 `singleOffer`，超时定时器触发后设置 `timeoutFlag.value=true`；`singleOffer` 在 `getEndOfferPrice()` 完成后主动检查该 flag，若已超时则直接返回"报价处理超时，已跳过提交"、**不再继续走 submitOffer**，不会产生竟态脏数据
+  ├ offerHandleTimeout 超时保护与超时守卫（Promise.race，默认 30s，麻花特例 120s；T1-6 起支持由 runConfig 覆盖 offerTimeoutGuardMode/Apps/offerSubmitReserveMs/offerHandleTimeout，默认 off，开启时从 orderHandle 入口起算预算并在入口前/BaseOfferPrice 阶段/金逸候选循环/提交前协作拦截，记录 err_type=13 及 §9.12 监控统计）。**已核实修正**：竟态问题已修复——通过 `timeoutFlag`（`{value, timeoutAt}`）对象传入 `singleOffer`，超时定时器触发后设置 `timeoutFlag.value=true`；`singleOffer` 在 `getEndOfferPrice()` 完成后主动检查该 flag，若已超时则直接返回"报价处理超时，已跳过提交"、**不再继续走 submitOffer**，不会产生竟态脏数据
   ├ minOfferHandleEndTime 截止检查 — 距截止<3s不报价（**已核实：蚂蚁平台并非例外**，`platform-config.js`里`mayi.features.skipOfferEndTimeCheck:true`字面像是跳过，但`MayiOfferQueue`显式覆盖`_shouldSkipOfferEndTimeCheck()`恒返回false，实际对蚂蚁也执行此项检查，该配置字段已是死代码，详见`platforms/mayi.md`）
   ├ fixedOfferToPlatList 检查 — 猎人平台若已走机器报价则跳过（仅限配置的平台）
   ├ lierenFixedOfferToPlatTimeRange — 猎人平台仅9-23点走机器报价，否则走人工/其他渠道
@@ -138,7 +138,7 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
+- [T1-6 超时守卫配置消费与监控](../changes/2026-12-17-T1-6-超时守卫配置消费与监控.md)
 - [T1-5 出票记录页一键清缓存](../changes/2026-12-17-T1-5-出票记录页一键清缓存.md)
 - [T1-4 八系列出票核对](../changes/2026-12-17-T1-4-八系列出票核对.md)
 - [T1-3 出票成功失效前置](../changes/2026-12-17-T1-3-出票成功失效前置.md)
-- `2026-12-08-技术债批量修复-C8-A4-A2-P1.md` — 金逸重试白名单真正生效（含重试不换号/不重复拼域名）、字典兜底值对齐生产并告警、调度扫描方案C、影划算确认接单重试与查询失败区分
