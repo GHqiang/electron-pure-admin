@@ -21,7 +21,10 @@ import {
   rememberQuoteContext
 } from "@/common/core/memberPriceService";
 import { enqueueMemberPriceQuoteMetric } from "@/common/core/memberPriceMetrics";
-import { getOfferMetricRuntimeMeta } from "@/common/core/offerMetricRuntime";
+import {
+  enqueueGateQuoteFailureMetric,
+  getOfferMetricRuntimeMeta
+} from "@/common/core/offerMetricRuntime";
 const dictStore = dictTable();
 const metricNumber = value => {
   if (value === undefined || value === null || value === "") return null;
@@ -49,9 +52,10 @@ export default class BaseOfferPrice {
    * @param {string} params.appFlag - 影院标识
    * @param {string} params.plat_name - 平台标识
    */
-  constructor({ appFlag, plat_name }) {
+  constructor({ appFlag, plat_name, isTestOrder = false }) {
     this.appFlag = appFlag; // 院线标识
     this.plat_name = plat_name; // 平台标识
+    this.isTestOrder = !!isTestOrder; // 是否为测试订单
     this.logger = null; // 日志实例，在initModules中初始化
     // 用于存放当前报价规则下查询到的券类型信息（供 maxCostPrice 过滤使用）
     this.quanInfoList = [];
@@ -74,12 +78,60 @@ export default class BaseOfferPrice {
    * @returns {Promise<Object>} 报价结果 { endPrice, offerRule, order_number } 或 { err_msg, err_info, endPrice: null, offerRule }
    */
   async getEndOfferPrice(params = {}) {
-    return withAppGate(this.appFlag, "offer", params.order, params.gateLease,
-      () => this._getEndOfferPrice(params));
+    const gateStartAt = Date.now();
+    let enteredWork = false;
+    try {
+      return await withAppGate(
+        this.appFlag,
+        "offer",
+        params.order,
+        params.gateLease,
+        scope => {
+          enteredWork = true;
+          return this._getEndOfferPrice({ ...params, gateLease: scope });
+        }
+      );
+    } catch (error) {
+      if (
+        !enteredWork &&
+        !params.gateLease &&
+        !this.isTestOrder &&
+        ["gate_wait_timeout", "gate_offer_expired", "gate_acquire_error"].includes(
+          error?.code
+        )
+      ) {
+        const errMsg = `${error.message}，已放弃本次报价`;
+        enqueueGateQuoteFailureMetric({
+          appType: this.getMemberPriceAppType(),
+          appName: this.appFlag,
+          platName: this.plat_name,
+          order: params.order,
+          gateMode: error.gateMode || "",
+          gateWaitMs:
+            error.code === "gate_acquire_error" ? null : error.waitedMs,
+          gateHoldMs: null,
+          queueWaitMs: params?.queueWaitMs ?? null,
+          totalDurationMs: Math.max(0, Date.now() - gateStartAt),
+          errType: getOfferFailType(errMsg),
+          errMsg,
+          failureStage: error.code
+        });
+      }
+      throw error;
+    }
   }
 
   async _getEndOfferPrice(params) {
     const startedAt = Date.now();
+    const gateMode = params?.gateMode || params?.gateLease?.mode || "";
+    const rawGateWaitMs =
+      params?.gateWaitMs !== undefined && params?.gateWaitMs !== null
+        ? params.gateWaitMs
+        : params?.gateLease?.waitedMs;
+    const rawGateStartedAt =
+      params?.gateStartedAt !== undefined && params?.gateStartedAt !== null
+        ? params.gateStartedAt
+        : params?.gateLease?.startedAt;
     this._memberPriceQuoteMetric = {
       l0Hit: false,
       l1Hit: false,
@@ -104,9 +156,12 @@ export default class BaseOfferPrice {
       cardParamHash: null,
       failureStage: "",
       queueWaitMs: metricNumber(params?.queueWaitMs),
-      gateWaitMs: metricNumber(params?.gateWaitMs),
-      gateMode: params?.gateMode || "",
-      gateStartedAt: metricNumber(params?.gateStartedAt)
+      gateWaitMs: gateMode === "on" ? metricNumber(rawGateWaitMs) : null,
+      gateMode,
+      gateStartedAt:
+        gateMode === "on" || gateMode === "observe"
+          ? metricNumber(rawGateStartedAt)
+          : null
     };
     this._quoteStage = "";
     let result;
@@ -750,6 +805,10 @@ export default class BaseOfferPrice {
    * 报价级埋点同步入队（异步批量上报，不阻塞报价）；字段缺失用 null 表示，不猜测。
    */
   _flushMemberPriceQuoteMetric(params, result, startedAt) {
+    if (this.isTestOrder) {
+      this._memberPriceQuoteMetric = null;
+      return;
+    }
     try {
       const metric = this._memberPriceQuoteMetric || {};
       const order = params?.order || {};
@@ -782,16 +841,20 @@ export default class BaseOfferPrice {
           ? Number(ticketNumRaw)
           : null;
       const l0ShadowChecked = metric.l0ShadowChecked || 0;
+      const gateMode = metric.gateMode || "";
       const gateStartedAt = metric.gateStartedAt;
       const gateHoldMs =
+        (gateMode === "on" || gateMode === "observe") &&
         gateStartedAt !== null &&
         gateStartedAt !== undefined &&
         Number.isFinite(Number(gateStartedAt))
           ? Math.max(0, Date.now() - Number(gateStartedAt))
           : null;
+      const gateWaitMs = gateMode === "on" ? metric.gateWaitMs ?? null : null;
+      const appType = this.getMemberPriceAppType();
       const offerType = offerRule.offerType ?? offerRule.offer_type;
       const record = {
-        app_type: this.getMemberPriceAppType(),
+        app_type: appType,
         app_name: this.appFlag,
         plat_name: this.plat_name,
         order_number: order.order_number || result?.order_number || "",
@@ -800,7 +863,7 @@ export default class BaseOfferPrice {
           offerRule.memberPriceRule !== null
             ? String(offerRule.memberPriceRule)
             : "",
-        gate_mode: metric.gateMode || "",
+        gate_mode: gateMode,
         cache_bypass_reason: metric.bypassReason || "",
         l0a_hit: metric.l0Hit ? 1 : null,
         l1_hit: metric.l1Hit ? 1 : null,
@@ -810,7 +873,7 @@ export default class BaseOfferPrice {
         api_call_count: metric.apiCallCount || 0,
         total_duration_ms: Date.now() - startedAt,
         queue_wait_ms: metric.queueWaitMs ?? null,
-        gate_wait_ms: metric.gateWaitMs ?? null,
+        gate_wait_ms: gateWaitMs,
         gate_hold_ms: gateHoldMs,
         resolve_ms: metric.resolveMs ?? null,
         card_list_ms: metric.cardListMs || 0,
@@ -847,12 +910,17 @@ export default class BaseOfferPrice {
       };
       Promise.all([
         getMemberPriceCacheConfig().catch(() => null),
-        getOfferMetricRuntimeMeta().catch(() => ({
+        getOfferMetricRuntimeMeta({
+          appName: this.appFlag,
+          appType
+        }).catch(() => ({
           deviceId: "",
-          configVersion: null
+          configVersion: null,
+          metricsEnabled: true
         }))
       ])
         .then(([config, runtime]) => {
+          if (runtime?.metricsEnabled === false) return;
           enqueueMemberPriceQuoteMetric({
             ...record,
             cache_mode: config?.mode || "off",

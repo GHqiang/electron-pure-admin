@@ -31,7 +31,7 @@ import {
 import { getPlatFeeRate } from "@/common/autoTicket/buyTicket/common/offerHelper";
 import { withAgainSuccessRecordExtras } from "@/common/autoTicket/buyTicket/common/manualSeatChange";
 import { invalidateTicketPrices } from "@/common/core/memberPriceService";
-import { enterAppGate } from "./appGateEntry";
+import { enterAppGate, getAppGateHoldMs } from "./appGateEntry";
 import { toRaw } from "vue";
 import { storeToRefs } from "pinia";
 import { useDataTableStore } from "@/store/offerRule";
@@ -688,6 +688,7 @@ export default class BaseTicketQueue {
             ? orderHandleStartAt - order._ticketEnqueueAt
             : null;
           let gateLease = null;
+          let gateScopeForLog = null;
           let res;
           try {
             if (order.app_name && order.app_name !== this.appFlag) {
@@ -696,9 +697,14 @@ export default class BaseTicketQueue {
             }
             try {
               gateLease = await enterAppGate(this.appFlag, "ticket", order);
+              gateScopeForLog = gateLease;
             } catch (error) {
               const errMsg = error.message + "，未执行出票，请人工处理";
-              logger.errorSave(errMsg, { reason: error.code, waited_ms: error.waitedMs });
+              logger.errorSave(errMsg, {
+                reason: error.code,
+                waited_ms: error.waitedMs,
+                gate_mode: error.gateMode || ""
+              });
               // 重出/换座派发前已置为出票中，复用失败回写与取码事件。
               if (!this.isTestOrder) {
                 await this.saveTicketRecord(order, { errMsg }, logger, {
@@ -747,7 +753,18 @@ export default class BaseTicketQueue {
               队列等待耗时ms: queueWaitMs,
               出票执行耗时ms: ticketHandleDurationMs,
               总耗时ms:
-                queueWaitMs != null ? ticketHandleDurationMs + queueWaitMs : null
+                queueWaitMs != null ? ticketHandleDurationMs + queueWaitMs : null,
+              gate_mode: gateScopeForLog?.mode || "off",
+              gate_configured_mode:
+                gateScopeForLog?.configuredMode ||
+                gateScopeForLog?.mode ||
+                "off",
+              gate_bypassed: !!gateScopeForLog?.bypassed,
+              gate_wait_ms:
+                gateScopeForLog?.mode === "on"
+                  ? gateScopeForLog.waitedMs
+                  : null,
+              gate_hold_ms: getAppGateHoldMs(gateScopeForLog)
             });
 
             if (!this.isTestOrder) {

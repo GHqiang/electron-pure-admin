@@ -56,6 +56,18 @@
       ]
     },
     {
+      "id": "app-gate-metrics",
+      "type": "module",
+      "name": "应用级通道指标与埋点对齐",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/offerAppGate.js",
+        "src/common/core/appGateEntry.js",
+        "src/common/core/gateCapacityConfig.js",
+        "src/common/core/offerMetricRuntime.js"
+      ]
+    },
+    {
       "id": "base-platform-adapter",
       "type": "core_base_class",
       "name": "BasePlatformAdapter",
@@ -710,6 +722,24 @@
       "to": "platform-factory",
       "type": "deregistered_from",
       "note": "已核实：PlatformFactory.js中的import和注册均被注释，不再接入报价；但QueueFactory.js队列/抓取器注册仍保留，代码未清理"
+    },
+    {
+      "from": "base-offer-queue",
+      "to": "app-gate-metrics",
+      "type": "depends_on",
+      "note": "T1-7：门控申请/拒绝/等待后过期/前置守卫拦截指标与 offer_metric_quote 对齐"
+    },
+    {
+      "from": "base-offer-price",
+      "to": "app-gate-metrics",
+      "type": "depends_on",
+      "note": "T1-7：报价及直调手工入口的 gate_wait_ms/gate_hold_ms 严格按模式清洗与埋点上报"
+    },
+    {
+      "from": "base-ticket-queue",
+      "to": "app-gate-metrics",
+      "type": "depends_on",
+      "note": "T1-7：出票持有时长、合法绕过隔离与门控拒绝统计（不污染 offer_metric_quote）"
     }
   ]
 }

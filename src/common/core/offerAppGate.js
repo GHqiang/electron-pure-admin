@@ -37,11 +37,20 @@ const _stats = {
   maxConcurrent: 0
 };
 
-// ---------- T0-7 容量数据采集（仅内存，observe/on 生效，不影响 gate 行为） ----------
+// ---------- T0-7 / T1-7 容量数据与指标采集（仅内存，不影响 gate 行为） ----------
 const MAX_SAMPLES = 2000;
 const MAX_ARRIVAL_TIMESTAMPS = 2000;
+const WAIT_OVER_5S_MS = 5000;
 // appName -> 容量指标状态（仅 statsEnabled 时创建/累加）
 const _capacity = new Map();
+
+function emptyRejectedBucket() {
+  return {
+    gate_wait_timeout: 0,
+    gate_offer_expired: 0,
+    gate_acquire_error: 0
+  };
+}
 
 function localDay(ts) {
   const d = new Date(ts);
@@ -61,7 +70,8 @@ function emptyDaily(day) {
     arrivals: 0,
     holdTotalMs: 0,
     offerHoldMs: 0,
-    ticketHoldMs: 0
+    ticketHoldMs: 0,
+    lockHoldMs: 0
   };
 }
 
@@ -74,21 +84,55 @@ function createCapacityState(appName, appType = "", deviceId = "") {
     firstArrivalAt: 0,
     lastArrivalAt: 0,
     arrivals: 0,
+    observeArrivals: 0,
+    onArrivals: 0,
     offers: 0,
     tickets: 0,
+    locks: 0,
     completed: 0,
+    offerCompleted: 0,
+    ticketCompleted: 0,
+    lockCompleted: 0,
     waitCount: 0,
     waitTotalMs: 0,
+    waitOver5sCount: 0,
+    waitRemainingRatioCount: 0,
+    waitRemainingRatioTotal: 0,
     arrivalTimestamps: [],
     serviceSamples: [],
+    offerHoldSamples: [],
+    ticketHoldSamples: [],
+    lockHoldSamples: [],
     waitSamples: [],
+    waitRemainingRatioSamples: [],
     holdTotalMs: 0,
     offerHoldMs: 0,
     ticketHoldMs: 0,
-    rejected: { gate_wait_timeout: 0, gate_offer_expired: 0 },
+    lockHoldMs: 0,
+    ticketHoldMonitorEnabled: true,
+    rejected: emptyRejectedBucket(),
+    rejectedByKind: {
+      offer: emptyRejectedBucket(),
+      ticket: emptyRejectedBucket(),
+      lock: emptyRejectedBucket()
+    },
+    abandonReasons: {
+      gate_wait_timeout: 0,
+      gate_offer_expired: 0,
+      gate_acquire_error: 0,
+      gate_post_wait_expired: 0
+    },
+    acquireErrorOutsideSlot: 0,
+    bypassed: {
+      ticket: 0,
+      offer: 0,
+      lock: 0
+    },
+    preemptCount: 0,
     queueExpired: 0,
     queueExpiredOffer: 0,
     queueExpiredTicket: 0,
+    queueExpiredLock: 0,
     observeExceeded: 0,
     maxConcurrent: 0,
     waitingPeak: 0,
@@ -122,9 +166,10 @@ function pushBounded(list, value, max) {
 }
 
 function normalizeKind(kind) {
-  return String(kind || "offer").trim().toLowerCase() === "ticket"
-    ? "ticket"
-    : "offer";
+  const value = String(kind || "offer").trim().toLowerCase();
+  if (value === "ticket") return "ticket";
+  if (value === "lock") return "lock";
+  return "offer";
 }
 
 function normalizeDeadline(value) {
@@ -132,14 +177,17 @@ function normalizeDeadline(value) {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
-function recordArrival(key, meta, now) {
+function recordArrival(key, meta, mode, now) {
   const state = getCapacityState(key, meta.appType, meta.deviceId);
   ensureCapacityDay(state, now);
   if (!state.firstArrivalAt) state.firstArrivalAt = now;
   state.lastArrivalAt = now;
   state.arrivals++;
   state.daily.arrivals++;
+  if (mode === "observe") state.observeArrivals++;
+  else if (mode === "on") state.onArrivals++;
   if (meta.kind === "ticket") state.tickets++;
+  else if (meta.kind === "lock") state.locks++;
   else state.offers++;
   pushBounded(state.arrivalTimestamps, now, MAX_ARRIVAL_TIMESTAMPS);
 }
@@ -151,9 +199,26 @@ function recordWaitGrant(key, waitedMs, meta, expired, now) {
   state.waitCount++;
   state.waitTotalMs += wait;
   pushBounded(state.waitSamples, wait, MAX_SAMPLES);
+  if (wait > WAIT_OVER_5S_MS) {
+    state.waitOver5sCount++;
+  }
+  if (
+    meta.kind === "offer" &&
+    meta.deadlineAt &&
+    Number.isFinite(meta.enqueuedAt)
+  ) {
+    const remainingAtEnqueue = meta.deadlineAt - meta.enqueuedAt;
+    if (remainingAtEnqueue > 0) {
+      const ratio = round4(wait / remainingAtEnqueue);
+      state.waitRemainingRatioCount++;
+      state.waitRemainingRatioTotal += ratio;
+      pushBounded(state.waitRemainingRatioSamples, ratio, MAX_SAMPLES);
+    }
+  }
   if (expired) {
     state.queueExpired++;
     if (meta.kind === "ticket") state.queueExpiredTicket++;
+    else if (meta.kind === "lock") state.queueExpiredLock++;
     else state.queueExpiredOffer++;
   }
 }
@@ -167,12 +232,89 @@ function recordService(key, startedAt, meta, now) {
   state.daily.holdTotalMs += hold;
   pushBounded(state.serviceSamples, hold, MAX_SAMPLES);
   if (meta.kind === "ticket") {
-    state.ticketHoldMs += hold;
-    state.daily.ticketHoldMs += hold;
+    state.ticketHoldMonitorEnabled = meta.ticketHoldMonitor !== false;
+    if (meta.ticketHoldMonitor !== false) {
+      state.ticketCompleted++;
+      state.ticketHoldMs += hold;
+      state.daily.ticketHoldMs += hold;
+      pushBounded(state.ticketHoldSamples, hold, MAX_SAMPLES);
+    }
+  } else if (meta.kind === "lock") {
+    state.lockCompleted++;
+    state.lockHoldMs += hold;
+    state.daily.lockHoldMs += hold;
+    pushBounded(state.lockHoldSamples, hold, MAX_SAMPLES);
   } else {
+    state.offerCompleted++;
     state.offerHoldMs += hold;
     state.daily.offerHoldMs += hold;
+    pushBounded(state.offerHoldSamples, hold, MAX_SAMPLES);
   }
+}
+
+/**
+ * T1-7：记录合法绕过（如 offerAppGateTicketEnabled=false 的出票），绝不污染 arrivals/wait/hold
+ */
+export function recordOfferAppGateBypass(
+  appName,
+  { kind = "ticket", appType = "", deviceId = "", statsEnabled = true } = {}
+) {
+  const key = String(appName || "").trim();
+  if (!key || statsEnabled === false) return;
+  const now = Date.now();
+  const state = getCapacityState(key, appType, deviceId);
+  ensureCapacityDay(state, now);
+  const normalized = normalizeKind(kind);
+  state.bypassed[normalized]++;
+}
+
+/**
+ * T1-7：记录 gate 申请异常/fail-closed 拒绝（不污染 gateWaitMs / gateHoldMs / completed）
+ */
+export function recordOfferAppGateAcquireError(
+  appName,
+  {
+    kind = "offer",
+    appType = "",
+    deviceId = "",
+    statsEnabled = true,
+    slotEntered = false
+  } = {}
+) {
+  const key = String(appName || "").trim();
+  if (!key || statsEnabled === false) return;
+  const now = Date.now();
+  const state = getCapacityState(key, appType, deviceId);
+  ensureCapacityDay(state, now);
+  const normalized = normalizeKind(kind);
+  state.rejected.gate_acquire_error++;
+  state.rejectedByKind[normalized].gate_acquire_error++;
+  state.abandonReasons.gate_acquire_error++;
+  if (!slotEntered) {
+    state.acquireErrorOutsideSlot++;
+  }
+}
+
+/**
+ * T1-7：记录进入真实 gate 后的业务放弃原因（如 gate_post_wait_expired）
+ */
+export function recordOfferAppGateAbandon(
+  appName,
+  {
+    reason = "gate_post_wait_expired",
+    appType = "",
+    deviceId = "",
+    statsEnabled = true
+  } = {}
+) {
+  const key = String(appName || "").trim();
+  const reasonKey = String(reason || "").trim();
+  if (!key || !reasonKey || statsEnabled === false) return;
+  const now = Date.now();
+  const state = getCapacityState(key, appType, deviceId);
+  ensureCapacityDay(state, now);
+  state.abandonReasons[reasonKey] =
+    (state.abandonReasons[reasonKey] || 0) + 1;
 }
 
 function summarizeSamples(samples, totalCount, totalMs) {
@@ -218,10 +360,15 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
   const arrivalsLastMinute = state.arrivalTimestamps.filter(
     ts => ts >= now - 60000
   ).length;
+  // observe 与 on 率指标分母严格分离，避免 observe→on 热切互相稀释
   const queueExpiredRate =
-    state.arrivals > 0 ? round4(state.queueExpired / state.arrivals) : 0;
+    state.onArrivals > 0 ? round4(state.queueExpired / state.onArrivals) : 0;
   const observeExceededRate =
-    state.arrivals > 0 ? round4(state.observeExceeded / state.arrivals) : 0;
+    state.observeArrivals > 0
+      ? round4(state.observeExceeded / state.observeArrivals)
+      : 0;
+  const waitOver5sRate =
+    state.onArrivals > 0 ? round4(state.waitOver5sCount / state.onArrivals) : 0;
   const serviceSummary = summarizeSamples(
     state.serviceSamples,
     state.completed,
@@ -232,6 +379,61 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
     state.waitCount,
     state.waitTotalMs
   );
+  const waitRemainingRatioSummary = summarizeSamples(
+    state.waitRemainingRatioSamples,
+    state.waitRemainingRatioCount,
+    state.waitRemainingRatioTotal
+  );
+  const gateHoldByKind = {
+    offer: summarizeSamples(
+      state.offerHoldSamples,
+      state.offerCompleted,
+      state.offerHoldMs
+    ),
+    ticket: summarizeSamples(
+      state.ticketHoldSamples,
+      state.ticketCompleted,
+      state.ticketHoldMs
+    ),
+    lock: summarizeSamples(
+      state.lockHoldSamples,
+      state.lockCompleted,
+      state.lockHoldMs
+    )
+  };
+  const rejected = {
+    gate_wait_timeout: state.rejected.gate_wait_timeout,
+    gate_offer_expired: state.rejected.gate_offer_expired,
+    gate_acquire_error: state.rejected.gate_acquire_error
+  };
+  const rejectedTotal =
+    rejected.gate_wait_timeout +
+    rejected.gate_offer_expired +
+    rejected.gate_acquire_error;
+  const rejectedByKind = {
+    offer: { ...state.rejectedByKind.offer },
+    ticket: { ...state.rejectedByKind.ticket },
+    lock: { ...state.rejectedByKind.lock }
+  };
+  const abandonReasons = { ...state.abandonReasons };
+  const abandonTotal = Object.values(abandonReasons).reduce(
+    (acc, n) => acc + (Number(n) || 0),
+    0
+  );
+  const abandonDenom = state.onArrivals + state.acquireErrorOutsideSlot;
+  const abandonRate =
+    abandonDenom > 0 ? round4(abandonTotal / abandonDenom) : 0;
+  const bypassed = {
+    ticket: state.bypassed.ticket,
+    offer: state.bypassed.offer,
+    lock: state.bypassed.lock,
+    total:
+      state.bypassed.ticket + state.bypassed.offer + state.bypassed.lock
+  };
+  const modeCounts = {
+    observe: state.observeArrivals,
+    on: state.onArrivals
+  };
   const waiting = (_waiters.get(appName) || []).length;
   return {
     appName,
@@ -244,8 +446,10 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
     observeExceeded: state.observeExceeded,
     observeExceededRate,
     arrivals: state.arrivals,
+    modeCounts,
     offers: state.offers,
     tickets: state.tickets,
+    locks: state.locks,
     completed: state.completed,
     arrivalRatePerMin,
     arrivalRatePerSec,
@@ -260,19 +464,40 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
       avg: serviceSummary.avg
     },
     gateHoldMs: { ...serviceSummary },
+    gateHoldByKind,
+    ticketHoldMonitorEnabled: state.ticketHoldMonitorEnabled,
     gateWaitMs: { ...waitSummary },
-    rejected: { ...state.rejected },
+    waitOver5sCount: state.waitOver5sCount,
+    waitOver5sRate,
+    gateWaitRemainingRatio: {
+      count: waitRemainingRatioSummary.count,
+      sampleCount: waitRemainingRatioSummary.sampleCount,
+      p50: waitRemainingRatioSummary.p50,
+      p95: waitRemainingRatioSummary.p95,
+      max: waitRemainingRatioSummary.max,
+      avg: waitRemainingRatioSummary.avg
+    },
+    preemptCount: state.preemptCount,
+    rejected,
+    rejectedTotal,
+    rejectedByKind,
+    abandonReasons,
+    abandonTotal,
+    abandonRate,
+    bypassed,
     queueExpired: state.queueExpired,
     queueExpiredRate,
     queueExpiredByKind: {
       offer: state.queueExpiredOffer,
-      ticket: state.queueExpiredTicket
+      ticket: state.queueExpiredTicket,
+      lock: state.queueExpiredLock
     },
     day: today,
     daily: {
       ...daily,
       offerHoldMs: daily.offerHoldMs,
       ticketHoldMs: daily.ticketHoldMs,
+      lockHoldMs: daily.lockHoldMs,
       ticketHoldRatio: dailyTicketHoldRatio
     },
     ticketHoldRatio: dailyTicketHoldRatio,
@@ -280,6 +505,7 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
     // 直接对齐架构监控指标名（snake_case）
     gate_wait_ms: { ...waitSummary },
     gate_hold_ms: { ...serviceSummary },
+    gate_hold_by_kind: gateHoldByKind,
     service_ms: {
       count: serviceSummary.count,
       sampleCount: serviceSummary.sampleCount,
@@ -288,7 +514,27 @@ function buildCapacitySnapshot(appName, now = Date.now()) {
       max: serviceSummary.max,
       avg: serviceSummary.avg
     },
+    mode_counts: { ...modeCounts },
+    preempt_count: state.preemptCount,
+    wait_over_5s_count: state.waitOver5sCount,
+    wait_over_5s_rate: waitOver5sRate,
+    gate_wait_remaining_ratio: {
+      count: waitRemainingRatioSummary.count,
+      sampleCount: waitRemainingRatioSummary.sampleCount,
+      p50: waitRemainingRatioSummary.p50,
+      p95: waitRemainingRatioSummary.p95,
+      max: waitRemainingRatioSummary.max,
+      avg: waitRemainingRatioSummary.avg
+    },
+    rejected_total: rejectedTotal,
+    rejected_by_kind: rejectedByKind,
+    abandon_reasons: abandonReasons,
+    abandon_total: abandonTotal,
+    abandon_rate: abandonRate,
+    queue_expired: state.queueExpired,
     queue_expired_rate: queueExpiredRate,
+    observe_exceeded_rate: observeExceededRate,
+    waiting_peak: state.waitingPeak,
     ticket_hold_ratio: dailyTicketHoldRatio,
     arrival_rate_per_min: arrivalRatePerMin
   };
@@ -443,13 +689,14 @@ function grantLease(key, waitedMs, mode, meta = {}) {
   const generation = _generation;
   const startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : Date.now();
   const statsEnabled = meta.statsEnabled !== false;
-  if (statsEnabled) {
+  // T1-7：仅 on 模式写入真实等待样本；observe 不阻塞、不产生真实等待，waitedMs 为 null
+  if (statsEnabled && mode === "on") {
     recordWaitGrant(key, waitedMs, meta, !!meta.expired, startedAt);
   }
   return {
     key,
     mode,
-    waitedMs,
+    waitedMs: mode === "on" ? Math.max(0, Number(waitedMs) || 0) : null,
     kind: meta.kind || "offer",
     startedAt,
     release: () => {
@@ -474,11 +721,27 @@ function rejection(key, meta, now, queued) {
   const code = meta.reason;
   if (meta.statsEnabled) {
     const state = getCapacityState(key, meta.appType, meta.deviceId);
-    state.rejected[code]++;
-    recordWaitGrant(key, waitedMs, meta, queued && meta.deadlineAt && now >= meta.deadlineAt, now);
+    ensureCapacityDay(state, now);
+    state.rejected[code] = (state.rejected[code] || 0) + 1;
+    state.rejectedByKind[meta.kind][code] =
+      (state.rejectedByKind[meta.kind][code] || 0) + 1;
+    state.abandonReasons[code] = (state.abandonReasons[code] || 0) + 1;
+    recordWaitGrant(
+      key,
+      waitedMs,
+      meta,
+      queued && meta.deadlineAt && now >= meta.deadlineAt,
+      now
+    );
   }
-  return Object.assign(new Error(code === "gate_wait_timeout"
-    ? "应用级通道等待超限" : "应用级通道报价剩余时间不足"), { code, waitedMs });
+  return Object.assign(
+    new Error(
+      code === "gate_wait_timeout"
+        ? "应用级通道等待超限"
+        : "应用级通道报价剩余时间不足"
+    ),
+    { code, waitedMs, gateMode: "on" }
+  );
 }
 
 function armTimeout(key, waiter) {
@@ -511,6 +774,11 @@ function drainWaiters(key) {
       list.push(waiter);
       break;
     }
+    const preempted =
+      waiter.priority === -Infinity &&
+      list.some(
+        other => other.priority !== -Infinity && other.seq < waiter.seq
+      );
     clearTimeout(waiter.timer);
     const expired = waiter.deadlineAt && now >= waiter.deadlineAt;
     let lease;
@@ -519,7 +787,10 @@ function drainWaiters(key) {
         kind: waiter.kind,
         appType: waiter.appType,
         deviceId: waiter.deviceId,
+        deadlineAt: waiter.deadlineAt,
+        enqueuedAt: waiter.enqueuedAt,
         statsEnabled: waiter.statsEnabled,
+        ticketHoldMonitor: waiter.ticketHoldMonitor,
         expired,
         startedAt: now
       });
@@ -533,6 +804,9 @@ function drainWaiters(key) {
     if (waiter.statsEnabled) {
       const state = getCapacityState(key, waiter.appType, waiter.deviceId);
       state.maxConcurrent = Math.max(state.maxConcurrent, current + 1);
+      if (preempted) {
+        state.preemptCount++;
+      }
     }
     waiter.resolve(lease);
   }
@@ -559,7 +833,8 @@ export function acquireOfferAppGateSlot(
     minimumRemainingMs = 0,
     agingEnabled = true,
     deviceId = "",
-    statsEnabled = true
+    statsEnabled = true,
+    ticketHoldMonitor = true
   } = {}
 ) {
   const key = String(appName || "default");
@@ -574,11 +849,12 @@ export function acquireOfferAppGateSlot(
     appType: appType || "",
     deviceId: deviceId || "",
     deadlineAt: normalizeDeadline(deadlineAt),
-    statsEnabled: statsEnabled !== false
+    statsEnabled: statsEnabled !== false,
+    ticketHoldMonitor: ticketHoldMonitor !== false
   };
   const now = Date.now();
   if (meta.statsEnabled) {
-    recordArrival(key, meta, now);
+    recordArrival(key, meta, mode, now);
   }
 
   if (mode === "observe") {
@@ -594,7 +870,7 @@ export function acquireOfferAppGateSlot(
     }
     _stats.acquired++;
     return Promise.resolve(
-      grantLease(key, 0, "observe", { ...meta, startedAt: now })
+      grantLease(key, null, "observe", { ...meta, startedAt: now })
     );
   }
 
@@ -626,7 +902,7 @@ export function acquireOfferAppGateSlot(
       }
     }
     return Promise.resolve(
-      grantLease(key, 0, "on", { ...meta, startedAt: now })
+      grantLease(key, 0, "on", { ...meta, enqueuedAt: now, startedAt: now })
     );
   }
 

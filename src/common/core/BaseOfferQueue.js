@@ -41,7 +41,13 @@ import {
   stopFetchAlarmMonitor,
   countFetchFailLogs
 } from "./fetchAlarmMonitor.js";
-import { enterAppGate, releaseAfterWork, withAppGate } from "./appGateEntry";
+import {
+  enterAppGate,
+  recordAppGateAbandon,
+  releaseAfterWork,
+  withAppGate
+} from "./appGateEntry";
+import { enqueueGateQuoteFailureMetric } from "./offerMetricRuntime";
 import {
   resolveOfferTimeoutGuardConfig,
   resolveOfferHandleTimeout,
@@ -1151,11 +1157,41 @@ export default class BaseOfferQueue {
           return;
         }
         // 设备内按 app_name 的全局执行通道（字典灰度，默认 off）；等待不计入订单报价处理预算
+        const gateAcquireStartAt = Date.now();
         try {
           gateLease = await this._acquireOfferAppGateLease(order);
         } catch (error) {
           const err_msg = error.message + "，已放弃本次报价";
-          logger.errorSave(err_msg, { reason: error.code, waited_ms: error.waitedMs });
+          const appNameForMetric = order.app_name || order.appName || "";
+          const appTypeForMetric =
+            (appNameForMetric &&
+              GET_APP_INFO(appNameForMetric)?.app_type_code) ||
+            order.app_type_code ||
+            "";
+          logger.errorSave(err_msg, {
+            reason: error.code,
+            waited_ms: error.waitedMs,
+            gate_mode: error.gateMode || ""
+          });
+          if (!this.isTestOrder) {
+            enqueueGateQuoteFailureMetric({
+              appType: appTypeForMetric,
+              appName: appNameForMetric,
+              platName: this.platName,
+              order,
+              gateMode: error.gateMode || "",
+              gateWaitMs:
+                error.code === "gate_acquire_error" ? null : error.waitedMs,
+              gateHoldMs: null,
+              queueWaitMs: order._offerEnqueueAt
+                ? Math.max(0, gateAcquireStartAt - order._offerEnqueueAt)
+                : null,
+              totalDurationMs: Math.max(0, Date.now() - gateAcquireStartAt),
+              errType: getOfferFailType(err_msg),
+              errMsg: err_msg,
+              failureStage: error.code || "gate_acquire_error"
+            });
+          }
           await this.addOrderHandleRecord(order, { err_msg }, logger);
           logger.logUpload();
           return { err_msg };
@@ -1181,13 +1217,41 @@ export default class BaseOfferQueue {
           order.offer_end_time &&
           order.offer_end_time - new Date().getTime() <= minOfferHandleEndTime
         ) {
-          logger.warnSave(
-            `订单报价截止时间小于等于${minOfferHandleEndTime}毫秒，跳过报价`,
-            {
-              offer_end_time: order.offer_end_time,
-              current_time: new Date().getTime()
+          const skipMsg = `订单报价截止时间小于等于${minOfferHandleEndTime}毫秒，跳过报价`;
+          logger.warnSave(skipMsg, {
+            offer_end_time: order.offer_end_time,
+            current_time: new Date().getTime(),
+            gate_mode: gateLease?.mode || "off",
+            gate_wait_ms:
+              gateLease?.mode === "on" ? gateLease.waitedMs : null
+          });
+          if (gateLease?.mode === "on") {
+            recordAppGateAbandon(gateLease, "gate_post_wait_expired");
+            if (!this.isTestOrder) {
+              const appNameForMetric = order.app_name || order.appName || "";
+              const appTypeForMetric =
+                (appNameForMetric &&
+                  GET_APP_INFO(appNameForMetric)?.app_type_code) ||
+                order.app_type_code ||
+                "";
+              enqueueGateQuoteFailureMetric({
+                appType: appTypeForMetric,
+                appName: appNameForMetric,
+                platName: this.platName,
+                order,
+                gateMode: "on",
+                gateWaitMs: gateLease.waitedMs,
+                gateStartedAt: gateLease.startedAt ?? null,
+                queueWaitMs: order._offerEnqueueAt
+                  ? Math.max(0, orderHandleStartAt - order._offerEnqueueAt)
+                  : null,
+                totalDurationMs: Math.max(0, Date.now() - orderHandleStartAt),
+                errType: getOfferFailType(skipMsg),
+                errMsg: skipMsg,
+                failureStage: "gate_post_wait_expired"
+              });
             }
-          );
+          }
         } else {
           // 平台同步报价检查：查最近50条报价记录，若当前订单已被平台报价则跳过
           const platformCheckStartAt = Date.now();
@@ -1225,7 +1289,9 @@ export default class BaseOfferQueue {
           const seriesRunning = this.runningCountBySeries.get(sk) || 0;
           logger.infoSave("订单报价链路开始", {
             入队到开跑耗时ms: queueWaitMs,
-            应用级通道等待ms: gateLease?.waitedMs ?? 0,
+            应用级通道模式: gateLease?.mode || "off",
+            应用级通道等待ms:
+              gateLease?.mode === "on" ? gateLease.waitedMs : null,
             本系列正在报价数: seriesRunning,
             本系列正在报价订单号: this._getRunningOrders(sk)
           });
@@ -1254,19 +1320,48 @@ export default class BaseOfferQueue {
           const timeoutFlag = { value: false };
           let timeoutTimer = null;
           const gateMode = gateLease.mode;
+          const effectiveGateWaitMs =
+            gateMode === "on" ? gateLease.waitedMs : null;
+          const effectiveGateStartedAt =
+            gateMode === "on" || gateMode === "observe"
+              ? gateLease?.startedAt ?? null
+              : null;
           const nowBeforeOffer = Date.now();
           if (timeoutGuardEnabled && nowBeforeOffer >= priceDeadlineAt) {
             const reserveTriggered =
               submitReserveMs > 0 && nowBeforeOffer < offerDeadlineAt;
-            logger.errorSave("报价处理超时，取价预算耗尽", {
+            const guardErrMsg = "报价处理超时，取价预算耗尽";
+            logger.errorSave(guardErrMsg, {
               stage: "pre_offer_budget",
               offer_handle_timeout_ms: offerHandleTimeout,
               submit_reserve_ms: submitReserveMs,
               elapsed_ms: nowBeforeOffer - singleOfferStartAt,
               reserve_triggered: reserveTriggered
             });
+            if (!this.isTestOrder) {
+              const appNameForMetric = order.app_name || order.appName || "";
+              const appTypeForMetric =
+                (appNameForMetric &&
+                  GET_APP_INFO(appNameForMetric)?.app_type_code) ||
+                order.app_type_code ||
+                "";
+              enqueueGateQuoteFailureMetric({
+                appType: appTypeForMetric,
+                appName: appNameForMetric,
+                platName: this.platName,
+                order,
+                gateMode,
+                gateWaitMs: effectiveGateWaitMs,
+                gateStartedAt: effectiveGateStartedAt,
+                queueWaitMs,
+                totalDurationMs: Math.max(0, nowBeforeOffer - orderHandleStartAt),
+                errType: getOfferFailType(guardErrMsg),
+                errMsg: guardErrMsg,
+                failureStage: "timeout_guard"
+              });
+            }
             offerResult = {
-              err_msg: "报价处理超时，取价预算耗尽",
+              err_msg: guardErrMsg,
               guardIntercepted: true,
               reserveTriggered,
               interceptStage: "pre_offer_budget"
@@ -1283,9 +1378,9 @@ export default class BaseOfferQueue {
               submitReserveMs,
               timeoutGuardEnabled,
               queueWaitMs,
-              gateWaitMs: gateLease ? gateLease.waitedMs : null,
+              gateWaitMs: effectiveGateWaitMs,
               gateMode,
-              gateStartedAt: gateLease?.startedAt ?? null
+              gateStartedAt: effectiveGateStartedAt
             });
             offerResult = await Promise.race([
               pendingOffer,
@@ -1381,8 +1476,61 @@ export default class BaseOfferQueue {
    */
   async singleOffer(params) {
     const { order, gateLease } = params;
-    return withAppGate(order.app_name || order.appName, "offer", order, gateLease,
-      scope => this._singleOffer({ ...params, gateLease: scope }));
+    const appName = order?.app_name || order?.appName || "";
+    const gateStartAt = Date.now();
+    let enteredWork = false;
+    try {
+      return await withAppGate(appName, "offer", order, gateLease, scope => {
+        enteredWork = true;
+        const resolvedMode = params.gateMode || scope?.mode || "";
+        const resolvedWaitMs =
+          resolvedMode === "on"
+            ? params.gateWaitMs ?? scope?.waitedMs ?? null
+            : null;
+        const resolvedStartedAt =
+          resolvedMode === "on" || resolvedMode === "observe"
+            ? params.gateStartedAt ?? scope?.startedAt ?? null
+            : null;
+        return this._singleOffer({
+          ...params,
+          gateLease: scope,
+          gateMode: resolvedMode,
+          gateWaitMs: resolvedWaitMs,
+          gateStartedAt: resolvedStartedAt
+        });
+      });
+    } catch (error) {
+      if (
+        !enteredWork &&
+        !gateLease &&
+        !this.isTestOrder &&
+        ["gate_wait_timeout", "gate_offer_expired", "gate_acquire_error"].includes(
+          error?.code
+        )
+      ) {
+        const err_msg = error.message + "，已放弃本次报价";
+        const appTypeForMetric =
+          (appName && GET_APP_INFO(appName)?.app_type_code) ||
+          order?.app_type_code ||
+          "";
+        enqueueGateQuoteFailureMetric({
+          appType: appTypeForMetric,
+          appName,
+          platName: this.platName,
+          order,
+          gateMode: error.gateMode || "",
+          gateWaitMs:
+            error.code === "gate_acquire_error" ? null : error.waitedMs,
+          gateHoldMs: null,
+          queueWaitMs: params?.queueWaitMs ?? null,
+          totalDurationMs: Math.max(0, Date.now() - gateStartAt),
+          errType: getOfferFailType(err_msg),
+          errMsg: err_msg,
+          failureStage: error.code
+        });
+      }
+      throw error;
+    }
   }
 
   async _singleOffer({

@@ -386,6 +386,7 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 - 等待 gate 的时间不应计入 `offerHandleTimeout`；需要记录 `gate_wait_ms`；
 - 出票等待优先于普通报价等待者（出票优先级最高）；并发=1 下出票会阻塞该 app_name 的全部报价，必须监控出票占用 gate 的时长与占比；
 - **T1-2 已离线验证**。on 申请异常或无有效租约即拒绝，报价记录当前账号失败，出票记录失败转人工，重出和换座结束出票中状态，队列继续处理下一单。手工直调记录并抛错。
+- **T1-7 已离线验证**。按 `app_name` 可查 `gate_wait_ms`、`gate_hold_ms`（含 `offer`/`ticket`/`lock` 分拆）、`preempt_count`、`wait_over_5s_rate`、`gate_wait_remaining_ratio`、排队过期率与全部放弃/拒绝原因（`gate_wait_timeout` / `gate_offer_expired` / `gate_acquire_error` / `gate_post_wait_expired`）；`observe` 不再写入 `gateWaitMs` 且 `waitedMs=null`，`offerAppGateTicketEnabled=false` 绕过仅独立计入 `bypassed.ticket` 不污染真实等待或持有；报价门控拒绝/等待后过期/直调手工入口均复用既有 `offer_metric_quote` 白名单补齐埋点（零新增 DDL）。真实落库与线上观测待验收。
 - **等待控制**。旧 observe 租约释放也唤醒 on 等待者。等待上限与启用后的报价截止余量取早，定时和发放前复核。出票优先，普通任务开启 aging 后等待 10 秒优先按入队顺序执行。见[详细设计](../plans/2026-12-17-T1-2-gate等待控制.md)。
 - **缺少容量准入**：并发=1 的容量上限 = 1 / 平均服务时间，开启前必须用 observe 数据确认该 app_name 的到达率与服务时间匹配（见 1.2 约束 10）。
 
@@ -479,7 +480,7 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 - `offer_metric_price_verify` 记录核对；放量判据只看 `verify_type='shadow'` 的 diff=0，ticket 核对单独统计；
 - 核对沿用同一 app_name 出票作用域，不重复申请。offerAppGateTicketEnabled=false 时与出票一同合法绕过。
 
-### 4.9 关键埋点缺口（待实施）
+### 4.9 关键埋点缺口（T0-9 / T1-7 已离线实施，DDL 与真实落库待验收）
 
 `offer_metric_quote` 需补（其中 `api_calls/api_call_count`、阶段耗时、`err_type`、`session_hash`、`card_param_hash` 等列已在 DDL/白名单中，只需补客户端上报；其余需新增 schema/白名单）：
 
