@@ -47,8 +47,13 @@ const _l0Cache = new Map();
 const _l1Inflight = new Map();
 const _l0Inflight = new Map();
 // 出票可并行绕过 gate。旧请求只向原调用方返回，不得填充下一代缓存。
+let _globalGeneration = 0;
 const _generations = new Map();
-const generationOf = appName => _generations.get(appName) || 0;
+const _typeGenerations = new Map();
+const generationOf = (appName, appType) =>
+  `${_globalGeneration}:${_generations.get(appName) || 0}:${
+    appType ? _typeGenerations.get(appType) || 0 : 0
+  }`;
 
 const _stats = {
   l1Hits: 0,
@@ -532,10 +537,10 @@ export async function getOrFetchMemberPrice(input = {}) {
     return loader();
   }
 
-  const generation = generationOf(appName);
+  const generation = generationOf(appName, appType);
   const config = await getMemberPriceCacheConfig();
   if (
-    generation !== generationOf(appName) ||
+    generation !== generationOf(appName, appType) ||
     config.mode === "off" ||
     !isMemberPriceCacheAppEnabled(config, appType, appName)
   ) {
@@ -543,7 +548,12 @@ export async function getOrFetchMemberPrice(input = {}) {
       source: "live",
       hit: false,
       mode: config.mode,
-      cacheMissReason: config.mode === "off" ? "mode_off" : "app_disabled"
+      cacheMissReason:
+        config.mode === "off"
+          ? "mode_off"
+          : !isMemberPriceCacheAppEnabled(config, appType, appName)
+            ? "app_disabled"
+            : "invalidated"
     });
     return loader();
   }
@@ -640,7 +650,7 @@ export async function getOrFetchMemberPrice(input = {}) {
     });
     if (
       isPositivePrice(live) &&
-      (typeof shouldCache !== "function" || shouldCache(live)) && generation === generationOf(appName)
+      (typeof shouldCache !== "function" || shouldCache(live)) && generation === generationOf(appName, appType)
     ) {
       writeCache(
         _l1Cache,
@@ -689,7 +699,7 @@ export async function getOrFetchMemberPrice(input = {}) {
       keyHash
     });
     const shared = await inflight;
-    if (input.verification && generation === generationOf(appName)) {
+    if (input.verification && generation === generationOf(appName, appType)) {
       restoreVerification(input, _l1Cache.get(key));
     }
     return shared;
@@ -707,7 +717,7 @@ export async function getOrFetchMemberPrice(input = {}) {
       });
       if (
         isPositivePrice(live) &&
-        (typeof shouldCache !== "function" || shouldCache(live)) && generation === generationOf(appName)
+        (typeof shouldCache !== "function" || shouldCache(live)) && generation === generationOf(appName, appType)
       ) {
         writeCache(
           _l1Cache,
@@ -756,10 +766,10 @@ export async function getOrFetchMovieInfoContext(input = {}) {
       // 来源回调仅用于调用方感知是否命中缓存，失败不影响取价
     }
   };
-  const generation = generationOf(appName);
+  const generation = generationOf(appName, appType);
   const config = await getMemberPriceCacheConfig();
   if (
-    generation !== generationOf(appName) ||
+    generation !== generationOf(appName, appType) ||
     config.mode === "off" ||
     config.mode === "observe" ||
     !isMemberPriceCacheAppEnabled(config, appType, appName)
@@ -772,7 +782,9 @@ export async function getOrFetchMovieInfoContext(input = {}) {
           ? "mode_observe"
           : config.mode === "off"
             ? "mode_off"
-            : "app_disabled"
+            : !isMemberPriceCacheAppEnabled(config, appType, appName)
+              ? "app_disabled"
+              : "invalidated"
     });
     return live;
   }
@@ -815,7 +827,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
         });
       }
     }
-    if (live && typeof live === "object" && !live.filmTypeCheckFail && generation === generationOf(appName)) {
+    if (live && typeof live === "object" && !live.filmTypeCheckFail && generation === generationOf(appName, appType)) {
       writeCache(
         _l0Cache,
         key,
@@ -867,7 +879,7 @@ export async function getOrFetchMovieInfoContext(input = {}) {
   const pending = Promise.resolve()
     .then(loader)
     .then(live => {
-      if (live && typeof live === "object" && !live.filmTypeCheckFail && generation === generationOf(appName)) {
+      if (live && typeof live === "object" && !live.filmTypeCheckFail && generation === generationOf(appName, appType)) {
         writeCache(
           _l0Cache,
           key,
@@ -903,7 +915,14 @@ export async function getOrFetchMovieInfoContext(input = {}) {
  * 传 appName/appType 时只清对应条目；都不传清空全部。
  */
 export function invalidateMemberPriceCache({ appName, appType } = {}) {
-  if (appName) _generations.set(appName, generationOf(appName) + 1);
+  if (!appName && !appType) {
+    _globalGeneration++;
+  } else {
+    if (appName) _generations.set(appName, (_generations.get(appName) || 0) + 1);
+    if (appType) {
+      _typeGenerations.set(appType, (_typeGenerations.get(appType) || 0) + 1);
+    }
+  }
   const matchEntry = entry =>
     (!appName && !appType) ||
     (appName && entry?.appName === appName) ||
@@ -925,6 +944,79 @@ export function invalidateMemberPriceCache({ appName, appType } = {}) {
   _stats.l1Invalidations += removedL1;
   _stats.l0Invalidations += removedL0;
   return { removedL1, removedL0 };
+}
+
+export const CLEAR_MEMBER_PRICE_CACHE_COMMAND = "clear_member_price_cache";
+const CLEAR_CACHE_APP_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * T1-5 / T0-10 定稿：仅清除目标 app_name 的 L0+L1 全部 key 并推进代次，
+ * 不清理其他 app_name、旧 cinemaPriceCache、字典缓存、核对摘要或任何业务状态。
+ */
+export function clearMemberPriceCacheForApp(appName) {
+  const target = typeof appName === "string" ? appName.trim() : "";
+  if (!target) {
+    return { removedL1: 0, removedL0: 0, clearedCount: 0 };
+  }
+  const { removedL1, removedL0 } = invalidateMemberPriceCache({
+    appName: target
+  });
+  return {
+    removedL1,
+    removedL0,
+    clearedCount: removedL1 + removedL0
+  };
+}
+
+/**
+ * T1-5：runConfig 指令 clear_member_price_cache 处理器。
+ * 始终返回 { result, clearedCount, message }，不抛错、不阻断 pull 或正常业务。
+ */
+export function handleClearMemberPriceCacheCommand(
+  payload = {},
+  command = {},
+  clearFn = clearMemberPriceCacheForApp
+) {
+  try {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return { result: "failed", clearedCount: 0, message: "app_name 非法" };
+    }
+    const rawAppName = payload.app_name;
+    const appName = typeof rawAppName === "string" ? rawAppName.trim() : "";
+    if (!appName || !CLEAR_CACHE_APP_NAME_RE.test(appName)) {
+      return { result: "failed", clearedCount: 0, message: "app_name 非法" };
+    }
+    if (
+      payload.clear_scope !== undefined &&
+      payload.clear_scope !== null &&
+      payload.clear_scope !== "" &&
+      String(payload.clear_scope).trim() !== "L0+L1"
+    ) {
+      return {
+        result: "failed",
+        clearedCount: 0,
+        message: "不支持的 clear_scope"
+      };
+    }
+    const out = clearFn(appName) || {};
+    const removedL1 = Number(out.removedL1) || 0;
+    const removedL0 = Number(out.removedL0) || 0;
+    const clearedCount =
+      typeof out.clearedCount === "number" && Number.isFinite(out.clearedCount)
+        ? out.clearedCount
+        : removedL1 + removedL0;
+    return {
+      result: "ok",
+      clearedCount,
+      message: `L1=${removedL1},L0=${removedL0}`
+    };
+  } catch (error) {
+    return {
+      result: "failed",
+      clearedCount: 0,
+      message: String(error?.message || error).slice(0, 200)
+    };
+  }
 }
 
 export function invalidateTicketPrices(appName) {
@@ -1212,7 +1304,9 @@ export function verifyMemberPriceAtTicket({
  */
 export function resetMemberPriceCacheState() {
   quoteContexts.clear();
+  _globalGeneration = 0;
   _generations.clear();
+  _typeGenerations.clear();
   _l1Cache.clear();
   _l0Cache.clear();
   _l1Inflight.clear();

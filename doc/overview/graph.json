@@ -35,6 +35,18 @@
       "code_paths": ["src/common/core/memberPriceService.js", "src/common/core/cinemaPriceCache.js"]
     },
     {
+      "id": "clear-cache-command",
+      "type": "module",
+      "name": "一键清缓存指令与页面入口",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/clearCacheCommand.js",
+        "src/store/runConfig.js",
+        "src/components/HistoryTicketRecord.vue",
+        "src/views/runConfig/index.vue"
+      ]
+    },
+    {
       "id": "base-platform-adapter",
       "type": "core_base_class",
       "name": "BasePlatformAdapter",
@@ -366,6 +378,12 @@
     }
   ],
   "relations": [
+    {
+      "from": "clear-cache-command",
+      "to": "member-price-service",
+      "type": "depends_on",
+      "note": "启动前注册 clear_member_price_cache 处理器，仅清除目标 app_name 的 L0+L1 并推进代次"
+    },
     {
       "from": "base-offer-price",
       "to": "member-price-service",

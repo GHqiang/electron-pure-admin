@@ -163,11 +163,25 @@
       </el-form>
     </div>
 
-    <!-- 操作栏：本页只有查询动作，跟随查询区靠左 -->
+    <!-- 操作栏：查询与一键清缓存入口 -->
     <div class="page-toolbar">
       <div class="page-toolbar__group">
         <el-button type="primary" @click="searchData">查询</el-button>
         <el-button @click="resetForm">重置</el-button>
+        <el-button
+          v-if="canClearCache"
+          type="warning"
+          plain
+          @click="openClearCacheDialog()"
+          >一键清缓存</el-button
+        >
+        <el-button
+          v-if="canClearCache"
+          link
+          type="primary"
+          @click="goToClearCacheCommands(formData.app_name)"
+          >查看清缓存回执</el-button
+        >
       </div>
     </div>
 
@@ -322,7 +336,7 @@
           }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" align="center" width="264">
+      <el-table-column label="操作" fixed="right" align="center" width="330">
         <template
           #default="{
             row: {
@@ -331,6 +345,7 @@
               id,
               order_number,
               plat_order_sn,
+              app_name,
               user_id: rowUserId,
               lockseat,
               processing_time
@@ -389,6 +404,27 @@
               queryLog({ order_number, user_id: rowUserId, processing_time })
             "
             >日志</el-button
+          >
+
+          <el-button
+            v-if="canClearCache"
+            size="small"
+            type="warning"
+            plain
+            :disabled="!app_name"
+            :title="
+              app_name
+                ? `清除 ${app_name} 的会员价 L0+L1 缓存`
+                : '当前记录缺少 app_name'
+            "
+            @click="
+              openClearCacheDialog({
+                app_name,
+                order_number,
+                plat_order_sn
+              })
+            "
+            >清缓存</el-button
           >
         </template>
       </el-table-column>
@@ -522,6 +558,16 @@
           >{{ currentTicketRow.err_msg || "" }}</el-descriptions-item
         >
       </el-descriptions>
+      <template v-if="canClearCache && currentTicketRow" #footer>
+        <el-button
+          type="warning"
+          plain
+          :disabled="!currentTicketRow.app_name"
+          @click="openClearCacheDialog(currentTicketRow)"
+          >一键清该院线缓存</el-button
+        >
+        <el-button @click="dialogDetailVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
 
     <!-- 换座出票：自选目标座位，出票成功后不回传平台，只本地拿取票码 -->
@@ -587,6 +633,63 @@
         <el-button type="primary" @click="copyCode">复制取票码</el-button>
       </template>
     </el-dialog>
+
+    <!-- 一键清缓存（T1-5）：通过服务端指令广播清除目标 app_name 的 L0+L1 全部会员价缓存 -->
+    <el-dialog
+      v-model="clearCacheDialogVisible"
+      title="一键清除院线会员价缓存"
+      width="540"
+    >
+      <el-form :model="clearCacheForm" label-width="88px">
+        <el-form-item label="目标院线">
+          <el-cascader
+            v-model="clearCacheForm.app_name"
+            :options="clearCacheCascaderOptions"
+            :props="appCascaderProps"
+            clearable
+            filterable
+            placeholder="请选择目标院线（app_name）"
+            style="width: 100%"
+          />
+          <div class="clear-cache-tip">
+            当前目标 app_name：<strong>{{
+              clearCacheForm.app_name || "未选择"
+            }}</strong>
+          </div>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input
+            v-model="clearCacheForm.remark"
+            maxlength="255"
+            show-word-limit
+            placeholder="可选，如手动出票/异常补单原因"
+            clearable
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="仅清除目标 app_name 的会员价 L0+L1 全部缓存（广播所有实例/两台机器）"
+        description="不影响其他 app_name、gate 状态、登录、规则或台账。下发后请到「运行配置 → 清缓存指令」查看各实例回执（status=1 仅代表活跃实例已回执，不代表全部成功，failed/skipped 需逐实例处理）。"
+      />
+      <template #footer>
+        <el-button @click="clearCacheDialogVisible = false">取消</el-button>
+        <el-button
+          plain
+          @click="goToClearCacheCommands(clearCacheForm.app_name)"
+          >查看回执</el-button
+        >
+        <el-button
+          type="warning"
+          :loading="clearCacheSubmitting"
+          :disabled="!clearCacheForm.app_name"
+          @click="submitClearCacheCommand"
+          >确认下发清缓存</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -599,11 +702,13 @@ import {
   computed,
   watch
 } from "vue";
+import { useRouter } from "vue-router";
 import { ElMessageBox, ElMessage, ElLoading } from "element-plus";
 import svApi from "@/api/sv-api";
 import { platTokens } from "@/store/platTokens";
 // 开发环境不限制"查询日志"入口（生产仅失败订单可查看，2026-08-21 用户要求）
 const IS_DEV = import.meta.env.DEV;
+const router = useRouter();
 const {
   userInfo: { rule, user_id }
 } = platTokens();
@@ -611,12 +716,19 @@ const {
 import {
   ORDER_FORM,
   GET_APP_LIST,
+  GET_ALL_APP_LIST,
   TICKET_STATUS,
   IN_RULE_LIST,
   GET_APP_TYPE_LIST,
   TICKET_CODE_READY_EVENT
 } from "@/common/constant.js";
 import { checkLoginAccess } from "@/common/core/loginMapping";
+import {
+  canOperateClearCache,
+  normalizeClearCacheAppName,
+  buildClearCacheRemark,
+  executeClearCacheAction
+} from "@/common/core/clearCacheCommand";
 import {
   parseSeatText,
   resolveSeatChangeOrigin,
@@ -632,7 +744,9 @@ const quanType = ref([]);
 const orderFormObj = ORDER_FORM;
 // 院线列表
 const APP_LIST = computed(() => GET_APP_LIST());
+const ALL_APP_LIST = computed(() => GET_ALL_APP_LIST());
 const APP_TYPE_LIST = computed(() => GET_APP_TYPE_LIST());
+const canClearCache = computed(() => canOperateClearCache(rule));
 
 // 院线二级级联配置（系列 -> 院线）
 const appCascaderOptions = computed(() =>
@@ -733,6 +847,127 @@ const currentTicketRow = ref(null);
 const showDetail = row => {
   currentTicketRow.value = row;
   dialogDetailVisible.value = true;
+};
+
+/* ============ 一键清缓存（T1-5）：下发服务端指令，广播清除目标 app_name 的 L0+L1 ============ */
+const clearCacheDialogVisible = ref(false);
+const clearCacheSubmitting = ref(false);
+const clearCacheForm = reactive({
+  app_name: "",
+  remark: ""
+});
+
+const clearCacheCascaderOptions = computed(() => {
+  const options = appCascaderOptions.value;
+  const current = normalizeClearCacheAppName(clearCacheForm.app_name);
+  if (!current) return options;
+  const exists = options.some(group =>
+    (group.children || []).some(child => child.value === current)
+  );
+  if (exists) return options;
+  return [
+    ...options,
+    {
+      id: 99999,
+      label: "当前记录",
+      value: "__current_record__",
+      children: [
+        {
+          id: 999991,
+          label: ALL_APP_LIST.value[current] || current,
+          value: current
+        }
+      ]
+    }
+  ];
+});
+
+const goToClearCacheCommands = (appName = "") => {
+  clearCacheDialogVisible.value = false;
+  dialogDetailVisible.value = false;
+  const target = normalizeClearCacheAppName(appName);
+  const query = target
+    ? { tab: "command", app_name: target }
+    : { tab: "command" };
+  router?.push?.({ path: "/set/runConfig", query })?.catch?.(() => {});
+};
+
+const openClearCacheDialog = (row = null) => {
+  if (!canClearCache.value) {
+    ElMessage.warning("无权限下发清缓存指令（仅管理员与内部角色可操作）");
+    return;
+  }
+  const targetAppName = normalizeClearCacheAppName(
+    row ? row.app_name : formData.app_name
+  );
+  if (row && !targetAppName) {
+    ElMessage.warning("当前记录缺少 app_name，无法清缓存");
+    return;
+  }
+  clearCacheForm.app_name = targetAppName;
+  clearCacheForm.remark = row
+    ? buildClearCacheRemark({
+        orderNumber: row.order_number,
+        platOrderSn: row.plat_order_sn
+      })
+    : "";
+  clearCacheDialogVisible.value = true;
+};
+
+const submitClearCacheCommand = async () => {
+  if (clearCacheSubmitting.value) return;
+  const targetAppName = normalizeClearCacheAppName(clearCacheForm.app_name);
+  const appLabel =
+    ALL_APP_LIST.value[targetAppName] || APP_LIST.value[targetAppName] || "";
+  clearCacheSubmitting.value = true;
+  try {
+    const out = await executeClearCacheAction({
+      appName: targetAppName,
+      appLabel,
+      remark: clearCacheForm.remark,
+      rule,
+      confirm: message =>
+        ElMessageBox.confirm(message, "二次确认：一键清缓存", {
+          confirmButtonText: "确认清除",
+          cancelButtonText: "取消",
+          type: "warning",
+          closeOnClickModal: false
+        }).then(() => true),
+      sendCommand: payload => svApi.clearMemberPriceCacheByCommand(payload)
+    });
+    if (!out.ok) {
+      if (
+        ["no_permission", "missing_app_name", "invalid_app_name"].includes(
+          out.reason
+        )
+      ) {
+        ElMessage.warning(out.message);
+      } else if (out.reason === "request_failed") {
+        console.warn("下发清缓存指令失败", out.error);
+      }
+      return;
+    }
+    clearCacheDialogVisible.value = false;
+    const idText = out.commandId ? `（指令 ID：${out.commandId}）` : "";
+    ElMessage.success(
+      `清缓存指令已下发${idText}，将广播到所有实例/两台机器`
+    );
+    ElMessageBox.confirm(
+      `清缓存指令已下发${idText}（app_name：${out.appName}）。status=1 仅代表活跃实例已回执，不代表全部成功，是否前往「运行配置 → 清缓存指令」查看各实例回执与撤销？`,
+      "指令已下发",
+      {
+        confirmButtonText: "查看回执",
+        cancelButtonText: "留在当前页",
+        type: "success"
+      }
+    )
+      .then(() => {
+        goToClearCacheCommands(out.appName);
+      })
+      .catch(() => {});
+  } finally {
+    clearCacheSubmitting.value = false;
+  }
 };
 // 用券明细 JSON 字符串 → 可读文本
 const formatCoupons = str => {
@@ -1578,5 +1813,11 @@ onBeforeUnmount(() => {
   word-break: break-all;
   background: var(--el-color-primary-light-9);
   border-radius: 4px;
+}
+
+.clear-cache-tip {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

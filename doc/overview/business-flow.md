@@ -99,6 +99,7 @@ handleNewOrder → startProcessingQueue → 申请或合法绕过 gate → 复�
          或失败: undefined 或 { offerRule, transferParams }
 成功 → 按 app_name 失效 → 等待 saveTicketRecord → 标记 ticketed → 释放已有租约
 失败 → 释放已有租约 → 记录失败。已确认的同上下文 diff 独立失效。
+人工兜底 → 出票记录页（HistoryTicketRecord.vue）一键清缓存（预填 app_name + 二次确认）→ /runConfig/command/clearCache 广播各新客户端实例清除目标 app_name 的 L0+L1 并回执（/set/runConfig 清缓存指令 tab 核对各实例 ok/failed/skipped 及撤销）
 ```
 
 > **注意**：`BaseTicketQueue` 层面的"提交取票码给平台"目前是否已统一接入 `platformAdapter.submitTicketCode()`，还是仍由各影院系列 `buyTicket.js` 自行提交——需要在下一次打底校订时去代码里确认（`doc/方案A-核心重构详细设计.md` 中记录这是待办重构项，设计方案见该文档"重构B"）。
@@ -137,7 +138,7 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
+- [T1-5 出票记录页一键清缓存](../changes/2026-12-17-T1-5-出票记录页一键清缓存.md)
 - [T1-4 八系列出票核对](../changes/2026-12-17-T1-4-八系列出票核对.md)
 - [T1-3 出票成功失效前置](../changes/2026-12-17-T1-3-出票成功失效前置.md)
 - `2026-12-08-技术债批量修复-C8-A4-A2-P1.md` — 金逸重试白名单真正生效（含重试不换号/不重复拼域名）、字典兜底值对齐生产并告警、调度扫描方案C、影划算确认接单重试与查询失败区分
-- `2026-12-07-影片全局屏蔽补强.md` — 屏蔽匹配口径改为影片通用匹配（nameSpecialHandle/名称映射/版本后缀）、已入队订单即时生效、独立 err_type=20

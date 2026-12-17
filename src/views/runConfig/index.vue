@@ -311,6 +311,13 @@
                 </el-form-item>
               </el-form>
             </div>
+            <el-alert
+              type="info"
+              :closable="false"
+              show-icon
+              class="command-tip"
+              title="状态「活跃实例已回执」(status=1) 仅代表 10 分钟内活跃实例均已回执，不代表全部成功；请展开核对各实例 result（ok / failed / skipped）与清除条数。"
+            />
             <el-table
               class="page-table"
               :data="commandList"
@@ -330,12 +337,21 @@
                     <el-table-column prop="device_id" label="设备" />
                     <el-table-column prop="instance_id" label="实例" />
                     <el-table-column prop="app_type" label="app_type" />
-                    <el-table-column prop="result" label="结果" width="100" />
-                    <el-table-column
-                      prop="cleared_count"
-                      label="清除条数"
-                      width="100"
-                    />
+                    <el-table-column label="结果" width="100" align="center">
+                      <template #default="ackScope">
+                        <el-tag
+                          :type="getAckResultTagType(ackScope.row.result)"
+                          size="small"
+                        >
+                          {{ ackScope.row.result }}
+                        </el-tag>
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="清除条数" width="100" align="center">
+                      <template #default="ackScope">
+                        {{ ackScope.row.cleared_count ?? "-" }}
+                      </template>
+                    </el-table-column>
                     <el-table-column prop="message" label="说明" />
                     <el-table-column prop="acked_at" label="回执时间" />
                   </el-table>
@@ -348,16 +364,39 @@
                 min-width="200"
               />
               <el-table-column prop="scope_key" label="app_name" width="140" />
-              <el-table-column label="状态" width="120" align="center">
+              <el-table-column label="状态" width="145" align="center">
                 <template #default="scope">
-                  <el-tag :type="commandStatusTagType(scope.row.status)">
-                    {{ commandStatusText(scope.row.status) }}
+                  <el-tag :type="commandStatusTagType(scope.row)">
+                    {{ commandStatusText(scope.row) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="回执数" width="90" align="center">
+              <el-table-column label="回执统计" min-width="200" align="center">
                 <template #default="scope">
-                  {{ scope.row.ackList.length }}
+                  <div class="ack-summary">
+                    <span>共 {{ summarizeCommand(scope.row).total }}</span>
+                    <el-tag
+                      v-if="summarizeCommand(scope.row).ok"
+                      size="small"
+                      type="success"
+                    >
+                      ok {{ summarizeCommand(scope.row).ok }}
+                    </el-tag>
+                    <el-tag
+                      v-if="summarizeCommand(scope.row).failed"
+                      size="small"
+                      type="danger"
+                    >
+                      failed {{ summarizeCommand(scope.row).failed }}
+                    </el-tag>
+                    <el-tag
+                      v-if="summarizeCommand(scope.row).skipped"
+                      size="small"
+                      type="warning"
+                    >
+                      skipped {{ summarizeCommand(scope.row).skipped }}
+                    </el-tag>
+                  </div>
                 </template>
               </el-table-column>
               <el-table-column prop="created_by" label="发起人" width="100" />
@@ -502,11 +541,16 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from "vue";
+import { ref, reactive, computed, onMounted, onActivated, watch } from "vue";
+import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import svApi from "@/api/sv-api";
 import { platTokens } from "@/store/platTokens";
 import { runConfig } from "@/store/runConfig";
+import {
+  summarizeClearCacheCommand,
+  getAckResultTagType
+} from "@/common/core/clearCacheCommand";
 import {
   getDeviceId,
   getInstanceId,
@@ -516,6 +560,8 @@ import {
 defineOptions({
   name: "runConfig"
 });
+
+const route = useRoute();
 
 const {
   userInfo: { rule }
@@ -615,10 +661,9 @@ const statusText = status =>
   ({ 1: "启用", 0: "停用", 3: "已删除" })[status] ?? String(status);
 const statusTagType = status =>
   ({ 1: "success", 0: "info", 3: "danger" })[status] ?? "info";
-const commandStatusText = status =>
-  ({ 0: "待执行", 1: "已完成", 2: "已撤销" })[status] ?? String(status);
-const commandStatusTagType = status =>
-  ({ 0: "warning", 1: "success", 2: "info" })[status] ?? "info";
+const summarizeCommand = row => summarizeClearCacheCommand(row);
+const commandStatusText = row => summarizeClearCacheCommand(row).statusText;
+const commandStatusTagType = row => summarizeClearCacheCommand(row).tagType;
 
 // —— 数据加载 ——
 const loadSchema = async () => {
@@ -920,9 +965,34 @@ const openLogs = async row => {
   await loadLogs(row.id);
 };
 
+const applyRouteQuery = () => {
+  const tab = String(route?.query?.tab || "").trim();
+  const appName = String(route?.query?.app_name || "").trim();
+  if (appName) {
+    commandForm.app_name = appName;
+  }
+  if (["config", "instance", "command"].includes(tab)) {
+    activeTab.value = tab;
+    if (tab === "command") loadCommands();
+    if (tab === "instance") loadInstances();
+  }
+};
+
+watch(
+  () => [route?.query?.tab, route?.query?.app_name],
+  () => {
+    applyRouteQuery();
+  }
+);
+
 onMounted(async () => {
   await loadSchema();
   await loadConfigs();
+  applyRouteQuery();
+});
+
+onActivated(() => {
+  applyRouteQuery();
 });
 </script>
 
@@ -940,5 +1010,15 @@ onMounted(async () => {
 .schema-desc {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+.command-tip {
+  margin-bottom: 12px;
+}
+.ack-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
 }
 </style>

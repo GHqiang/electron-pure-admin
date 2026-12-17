@@ -202,7 +202,7 @@
 | P0-3 | 全系列出票核对缺失 | T1-4 八系列已离线接入，明细覆盖率与落库待验 | 8 个系列接入同上下文实时真实会员价核对；**发现 diff 仅记录告警，不阻断、不重取**（已确认）；优先按座位实付明细核对（见 4.8） |
 | P0-4 | 缺少平台拉单/报价账号配置 | 没有按平台配置报价拉单账号、待出票拉单账号、报价账号的机制 | 在配置中心（服务端 + 客户端界面，见第 9 节）维护 `quotePullAccounts`（本期 1 个）/ `ticketPullAccounts`（2 个都拉）/ `quoteAccounts`（2 个都报）/ `ticketAccountRule=winner`；**待出票跨账号去重与归属判定本期必做**；报价拉单双账号合并去重后续 |
 | P0-5 | 缺少登录信息按平台配置 | 当前默认全平台可用，但没有可配置的 app_name/platform → login/card 映射 | 在配置中心维护 `loginPlatformMap`，默认 `*` 全可用；可按 app_name + platform 限定；本阶段不需要用它解决同 app_name 并发 |
-| P0-6 | 名额型优惠缓存边界与兜底 | 会员卡限票数优惠的名额随出票消耗；`ticket_num` 进 key 解决不了剩余名额变化；人工/异常出票会绕过自动失效 | 业务确认基本无外部消耗 → 可缓存最终价，但必须实现：出票成功 gate 内失效 + **出票记录页“一键清除该影院缓存”按钮** + 接管冷启动；会员日名额规则未确认 → 该类不缓存最终价；全系列核对 |
+| P0-6 | 名额型优惠缓存边界与兜底 | T1-3 出票成功失效前置、T1-4 八系列核对、T1-5 一键清缓存（指令 handler、在途隔离、出票记录页入口及回执展示）均已离线验证；真实 DDL 与多实例联调待验 | 业务确认基本无外部消耗 → 可缓存最终价，但必须实现：出票成功 gate 内失效 + **出票记录页“一键清除该影院缓存”按钮** + 接管冷启动；会员日名额规则未确认 → 该类不缓存最终价；全系列核对 |
 | P0-7 | L0 shadow 不可观测 | L0 shadow same/diff 只在日志/内部统计，没入 `offer_metric_*`；L1 shadow `l1_hit` 也未显式填 | 增加 L0 shadow same/diff 指标/结构化日志；补 L1 shadow 指标 |
 | P0-8 | 关键埋点客户端未上报 + 部分字段缺列 | `api_calls/api_call_count`、阶段耗时、`err_type`、`session_hash`、`card_param_hash` 等列已在 DDL/白名单中，但客户端未上报（`api_call_count` 当前写死 null）；`failure_stage`、`key_hash`、`offer_type/offer_rule_id`、`device_id/config_version`、`gate_hold_ms`、`l0_shadow_same/diff` 等需新增 schema/白名单；`success` 仅代表算出报价，`processing_time` 是批量上报时间 | 区分“补 schema”和“补客户端上报”：先修客户端上报已有列，再新增缺失列；补 gate 指标和核对事件 |
 | P0-9 | 多实例前置未解决 | Electron 单例锁会阻止多开；`loginInfoList`/规则 token 表/队列快照/`platTokens` 共用同一本地存储 | 解除或按实例隔离单例锁；每实例独立 `userData` + `instanceId` + `appType` + 独立启动参数；实测多实例内存/CPU |
@@ -709,11 +709,11 @@ loginPlatformMap 按 app_name 获取对象，精确平台优先，其次 *。默
 - 实例启动/心跳上报归属，服务端发现同一 app_type 多实例活跃时**只告警，不阻断启动**；
 - 防双活仍以人工 runbook 为准（见 4.10）。
 
-### 9.6 一键清缓存（决策 8A）
+### 9.6 一键清缓存（决策 8A，T0-10 定稿 / T1-5 已离线验证）
 
-- 出票记录页按钮改为**服务端下发“清缓存指令”**，按 app_name 广播到所有实例/两台机器；
-- 指令需带 `app_name`、发起人、时间、指令 ID；客户端执行后回执（清除的 key 数量/范围）；
-- 覆盖场景：手动出票、机器异常补单、跨实例/跨机器名额偏差。
+- 出票记录页按钮改为**服务端下发“清缓存指令”**，按 app_name 广播到所有新客户端实例/两台机器（复用 `/runConfig/command/*` 与 `run_command` / `run_command_ack`）；
+- 指令带 `app_name`、发起人、时间、指令 ID；各实例在 `runConfig.start()` 前注册 `clear_member_price_cache` 处理器，仅清除目标 `app_name` 的 L0+L1 全部 key 并推进代次防在途回写，执行后回执（`result` / `clearedCount=removedL1+removedL0` / `message`）；`status=1` 仅表示活跃实例已回执，需在 `/set/runConfig` 清缓存指令 tab 逐实例核对 `ok` / `failed` / `skipped`；
+- 覆盖场景：手动出票、机器异常补单、跨实例/跨机器名额偏差。真实多实例联调与 T0-2 DDL 待验收。
 
 ### 9.7 配置清单与维度
 

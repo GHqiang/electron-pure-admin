@@ -82,9 +82,24 @@ getPlatformConfig(app).then(async config => {
     postMessage({ payload: "removeLoading" }, "*");
   });
 
-  // 运行配置（T0-4）：已登录时启动增量拉取；未登录不启动（避免 401 触发登录失效弹窗）
+  // 运行配置（T0-4 / T1-5）：先注册清缓存指令处理器，再启动增量拉取（未登录不启动，避免 401 弹窗）
   try {
-    const { runConfig } = await import("@/store/runConfig");
+    const { runConfig, registerRunCommandHandler } = await import(
+      "@/store/runConfig"
+    );
+    try {
+      const [{ handleClearMemberPriceCacheCommand }, { registerClearMemberPriceCacheCommand }] =
+        await Promise.all([
+          import("@/common/core/memberPriceService"),
+          import("@/common/core/clearCacheCommand")
+        ]);
+      registerClearMemberPriceCacheCommand(
+        registerRunCommandHandler,
+        handleClearMemberPriceCacheCommand
+      );
+    } catch (error) {
+      console.warn("[运行配置] 注册清缓存指令处理器失败", error);
+    }
     runConfig().start();
   } catch (error) {
     console.warn("[运行配置] 启动失败", error);
