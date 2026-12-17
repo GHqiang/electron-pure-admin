@@ -21,6 +21,8 @@ import YinghuasuanOrderFetcher from "@/common/platform/fetchers/YinghuasuanOrder
 
 const makeFetcher = () => {
   const fetcher = new YinghuasuanOrderFetcher(false);
+  // Retry tests isolate confirmation from the independent ownership guard.
+  fetcher.resolveConfirmationOwner = jest.fn().mockResolvedValue({ ownerAccount: "9" });
   fetcher.platOrderList = [];
   fetcher.confirmOrderList = [];
   fetcher.platformAdapter = {

@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 // 蚂蚁平台适配器
 // 实现蚂蚁平台特定的API调用和参数转换逻辑
 
@@ -108,12 +109,13 @@ export default class MayiAdapter extends BasePlatformAdapter {
     const log = this._getLogger(options);
     const priKey = this.getPlatformCredential(
       "subToken",
-      localStorage.getItem("mayiPlatSubToken")
+      dualRun ? "" : localStorage.getItem("mayiPlatSubToken")
     );
     const merCode = this.getPlatformCredential(
       "userUUID",
-      localStorage.getItem("mayiPlatUserUUID")
+      dualRun ? "" : localStorage.getItem("mayiPlatUserUUID")
     );
+    if (dualRun && (!priKey || !merCode || !this.platformAccountId)) throw new Error("缺少出票平台凭据");
     const blob = await generateTicketImage({ ...order, qrcode });
 
     let uploadParams = {

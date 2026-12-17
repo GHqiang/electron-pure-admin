@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 // 拉单 owner 配置读取（T0-5）
 // 关联设计：doc/plans/2026-12-16-T0-5-拉单owner与本机分发详细设计.md §5
 //
@@ -75,6 +76,7 @@ export const getAllowedAppTypes = plat => {
       platAllowed.length &&
       !platAllowed.includes("*")
     ) {
+      if (dualRun) return platAllowed.filter(t => store.getJson("activeAppTypes",ctx)?.includes(t));
       return platAllowed;
     }
     const active = store.getJson("activeAppTypes", {

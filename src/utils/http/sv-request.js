@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 // src/utils/axiosInstance.js
 
 import axios from "axios";
@@ -231,20 +232,23 @@ instance.interceptors.response.use(
     } else {
       // 网络异常本地落盘（整改 D3）：弹窗时间与后端 proxy_record/连接池日志对表用
       try {
+        const safeUrl = dualRun
+          ? String(error.config?.url || "").split("?")[0]
+          : error.config?.url || "";
         saveFailLogToLocal(
           [
             {
               des: "机器服务网络连接异常",
               level: "error",
               info: {
-                url: error.config?.url || "",
+                url: safeUrl,
                 code: error.code || "",
-                message: error.message || "",
+                message: dualRun ? "network_error" : error.message || "",
                 timeoutMs: error.config?.timeout || 0,
                 retried: !!retryResult,
                 // 弹窗现场取证（整改 D3 扩展）：并发数/事件循环延迟/在线状态
                 ...getNetworkSnapshot(),
-                failStreak: trackFail(error.config?.url || "")
+                failStreak: trackFail(safeUrl)
               }
             }
           ],

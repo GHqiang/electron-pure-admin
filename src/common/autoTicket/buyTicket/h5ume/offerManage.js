@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * H5UME报价管理模块
@@ -1023,7 +1024,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
         item.app_name === appFlag &&
         item.mobile &&
         item.session_id &&
-        item.member_pwd
+        (dualRun || item.member_pwd)
     );
     if (!session_id) {
       session_id = targetLoginList[0].session_id;
@@ -1111,6 +1112,7 @@ class getH5UmeOfferPrice extends BaseOfferPrice {
       const useMobileList = orderLogins(this.order,
         !this.order?.need_unsplit_login
       )
+          .filter(r => !dualRun || r.member_pwd)
         .filter(
           item => item.app_name === app_name && item.mobile && item.session_id
         )

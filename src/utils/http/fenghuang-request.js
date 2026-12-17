@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { attachTracking } from "@/common/networkMonitor";
 import axios from "axios";
 import { ElMessage } from "element-plus";
@@ -423,6 +424,7 @@ const createAxios = ({ app_name, login, timeout = 20 }) => {
 
       config.responseType = "arraybuffer";
 
+      if (dualRun) login?.check(config);
       return config;
     },
     error => {

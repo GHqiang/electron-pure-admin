@@ -1,3 +1,5 @@
+import { audit } from "@/common/core/dualAudit";
+import { dualRun } from "@/common/core/dualPolicy";
 import { bindOrderCinemaApi } from "@/common/index";
 import { checkLoginAccess, orderLogins } from "./loginMapping";
 import { invalidateTicketPrices } from "./memberPriceService";
@@ -114,10 +116,16 @@ export default class BaseBuyTicket {
       this.logger.infoSave("单个待出票订单信息", this.order);
 
       // 1、获取影院登录信息并设置当前token
+      if (dualRun) {
+        const id = String(this.order.platform_account);
+        if (!["9","10"].includes(id) || String(this.platformAdapter?.platformAccountId) !== id ||
+          (this.order.pull_account && String(this.order.pull_account) !== id))
+          throw new Error("loginPlatformMap 出票账号与来源不一致");
+      }
       const allowedLogins = checkLoginAccess(this.order);
       bindOrderCinemaApi(this, this.order, allowedLogins);
-      await this.getCinemaLoginInfo();
-      if (allowedLogins && !this.currentParamsList?.length) {
+      if (!dualRun) await this.getCinemaLoginInfo();
+      if (!dualRun && allowedLogins && !this.currentParamsList?.length) {
         throw new Error(
           `loginPlatformMap 匹配登录缺少有效出票凭据：${this.appFlag}/${this.order?.plat_name || "未知平台"}`
         );
@@ -125,6 +133,10 @@ export default class BaseBuyTicket {
 
       // 2、获取该订单报价规则
       await this.getOrderOfferRule();
+      if (dualRun) {
+        bindOrderCinemaApi(this,this.order,checkLoginAccess(this.order,this.offerRule));
+        await this.getCinemaLoginInfo();
+      }
 
       // 调试代码-出票报价规则测试
       if (this.isTestOrder && !this.offerRule) {
@@ -198,6 +210,12 @@ export default class BaseBuyTicket {
       });
 
       // result: { profit, submitRes, qrcode, quan_code, card_id, offerRule, mobile } || undefined
+      audit(this.order,"ticket_result",{
+        result: result?.submitRes ? "submitted" : "not_submitted",
+        login_id:this.currentParamsList[this.currentParamsInx]?.id,
+        login_ids:this.currentParamsList.map(r=>r.id).join(","),
+        attempt:this.currentParamsInx+1
+      });
       if (result) {
         // V3 根因缓存：出票成功（submitRes 为真）重置根因与最近错误，覆盖全系列
         //（chenxing 已在取票码上传成功处调用，此处基类兜底其余 7 系列）
@@ -207,6 +225,7 @@ export default class BaseBuyTicket {
         return result;
       }
     } catch (error) {
+      audit(this.order,"ticket_failure",{reason:error?.message?.startsWith("loginPlatformMap") ? "policy" : "execution"});
       const msg = error?.message?.startsWith("loginPlatformMap")
         ? error.message
         : "单个订单出票执行出错";
@@ -228,7 +247,7 @@ export default class BaseBuyTicket {
    * @returns {boolean}
    */
   shouldSplitLoginByUser() {
-    return !this.order?.need_unsplit_login;
+    return dualRun || !this.order?.need_unsplit_login;
   }
 
   /**
@@ -236,7 +255,7 @@ export default class BaseBuyTicket {
    * @returns {Array}
    */
   getLoginInfoList() {
-    return orderLogins(this.order, this.shouldSplitLoginByUser());
+    return dualRun ? checkLoginAccess(this.order,this.offerRule) : orderLogins(this.order, this.shouldSplitLoginByUser());
   }
 
   /**
@@ -448,6 +467,20 @@ export default class BaseBuyTicket {
    * @param {Object} params.rebuildParams 换号后重新调用 oneClickBuyTicket 所需参数
    * @returns {Promise<Object>} { offerRule, transferParams } 或 oneClickBuyTicket 返回
    */
+  canSwitchLogin() {
+    if (!dualRun) return true;
+    const next = this.currentParamsList[this.currentParamsInx + 1];
+    let ok = false;
+    try {
+      ok = !!next && checkLoginAccess(this.order,this.offerRule).some(row =>
+        row.id === next.id && row.session_id === next.session_id && row.mobile === next.mobile);
+    } catch { /* transfer using the original platform account */ }
+    audit(this.order,ok ? "ticket_switch" : "ticket_denied",{
+      login_id:next?.id,attempt:this.currentParamsInx+2,reason:ok ? "retry" : "login_revoked"
+    });
+    return ok;
+  }
+
   async fallbackWithChangePhoneOrTransfer({
     reason,
     unlockOrCancelParams,
@@ -469,12 +502,12 @@ export default class BaseBuyTicket {
       const nextLogin = currentParamsList[currentParamsInx + 1];
       let switchBlocked = false;
       try {
-        const allowed = checkLoginAccess(this.order);
+        const allowed = checkLoginAccess(this.order,this.offerRule);
         if (
           allowed &&
           (!nextLogin ||
             nextLogin.id == null ||
-            !allowed.some(row => String(row.id) === String(nextLogin.id)))
+            !allowed.some(row => String(row.id) === String(nextLogin.id) && (!dualRun || row.session_id === nextLogin.session_id)))
         ) {
           switchBlocked = true;
         }
@@ -494,6 +527,7 @@ export default class BaseBuyTicket {
         原因: "非最后一次账号",
         currentParamsInx
       });
+      audit(this.order,"ticket_switch",{login_id:nextLogin.id,attempt:this.currentParamsInx+2});
       this.currentParamsInx++;
       return await this.oneClickBuyTicket(rebuildParams);
     }

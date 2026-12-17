@@ -1,3 +1,5 @@
+import { audit } from "@/common/core/dualAudit";
+import { dualRun, compareRank } from "@/common/core/dualPolicy";
 /**
  * H5UME出票主流程模块
  *
@@ -94,7 +96,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
         item.app_name === appFlag &&
         item.mobile &&
         item.session_id &&
-        item.member_pwd
+        (dualRun || item.member_pwd)
     );
 
     this.currentParamsList = targetLoginList.sort((a, b) => {
@@ -248,6 +250,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
               );
             if (sortMobileList?.length) {
               this.currentParamsList = this.currentParamsList.sort((a, b) => {
+                if (dualRun) return compareRank(sortMobileList,a,b);
                 const indexA = sortMobileList.indexOf(a.mobile);
                 const indexB = sortMobileList.indexOf(b.mobile);
                 if (indexA !== -1 && indexB === -1) return -1;
@@ -262,6 +265,9 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
           }
         }
         const phone = this.currentParamsList[0].mobile;
+        audit(this.order,"ticket_rank",{login_id:this.currentParamsList[0]?.id,
+          login_ids:this.currentParamsList.map(r=>r.id).join(","),
+          rank:String(this.offerRule?.offer_type)==="1" ? "coupon" : "card_or_auto"});
         this.logger.infoSave(`首次出票手机号-${phone}`);
         this.curPhone = phone;
         this.cardQuanManage.curPhone = phone;
@@ -660,7 +666,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
           total_price,
           activities
         });
-        if (this.currentParamsInx === this.currentParamsList.length - 1) {
+        if (this.currentParamsInx === this.currentParamsList.length - 1 || !this.canSwitchLogin()) {
           const transferParams = await this.orderManage.transferOrder({
             cinemaLinkId,
             lockOrderId
@@ -1048,7 +1054,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
               real_member_total_price,
               ticket_num
             });
-            if (this.currentParamsInx === this.currentParamsList.length - 1) {
+            if (this.currentParamsInx === this.currentParamsList.length - 1 || !this.canSwitchLogin()) {
               const transferParams = await this.orderManage.transferOrder({
                 cinemaLinkId,
                 orderId
@@ -1093,6 +1099,7 @@ export default class H5UmeBuyTicket extends BaseBuyTicket {
       if (card_id) {
         const { session_id, member_pwd } =
           this.currentParamsList[this.currentParamsInx] || {};
+        if (dualRun && !member_pwd) throw new Error("loginPlatformMap 缺少必要的会员密码");
         buyTicketRes = await this.orderManage.buyTicket({
           cinemaLinkId,
           cardNo,

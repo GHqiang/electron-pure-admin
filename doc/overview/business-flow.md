@@ -6,6 +6,8 @@
 
 ## 1. 全链路概览
 
+> [双机专用构建（R3 离线验包，未放行）](../changes/2026-12-17-user9-user10-双设备实跑准备.md) 限定 `mayi`/`mangguo` 两平台与 SFC/Wanda/UME H5/凤凰四系列，经 `ValidationPanel.vue` / `validationQueues.js` 预检启停；纯通配跨绑定，按券型、库存和基础顺序选择出票登录，凤凰持卡会员价优先取持卡登录；平台账号按待出票真实来源确定，换号不换平台账号。受服务端单会话互踢与明文日志两项阻断制约，生产未验未放行。
+
 ```
 【平台层】拉单(fetchOrders) → 入队(handleNewOrder) → 调度派单(tryStartOne)
    → 报价(orderHandle→singleOffer→submitOffer) → 提交报价给平台
@@ -138,8 +140,8 @@ SFC(乐影)、UME、H5UME、LMA、辰星(chenxing)、凤凰(fenghuang)、金逸(
 
 > 仅保留最近 3~5 条，指向 `doc/changes/` 对应文件。
 
+- [双机专用客户端与 R3 验包准备](../changes/2026-12-17-user9-user10-双设备实跑准备.md)
 - [T1-7 gate 指标与埋点接入](../changes/2026-12-17-T1-7-gate指标与埋点接入.md)
 - [T1-6 超时守卫配置消费与监控](../changes/2026-12-17-T1-6-超时守卫配置消费与监控.md)
 - [T1-5 出票记录页一键清缓存](../changes/2026-12-17-T1-5-出票记录页一键清缓存.md)
 - [T1-4 八系列出票核对](../changes/2026-12-17-T1-4-八系列出票核对.md)
-- [T1-3 出票成功失效前置](../changes/2026-12-17-T1-3-出票成功失效前置.md)

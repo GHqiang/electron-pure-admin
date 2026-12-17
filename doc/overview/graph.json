@@ -68,6 +68,20 @@
       ]
     },
     {
+      "id": "dual-run-validation",
+      "type": "module",
+      "name": "双机专用验证控制、通配策略与脱敏审计",
+      "doc": "doc/overview/architecture.md",
+      "code_paths": [
+        "src/common/core/dualPolicy.js",
+        "src/common/core/dualRun.js",
+        "src/common/core/dualAudit.js",
+        "src/common/core/validationQueues.js",
+        "src/common/core/loginMapping.js",
+        "src/components/ValidationPanel.vue"
+      ]
+    },
+    {
       "id": "base-platform-adapter",
       "type": "core_base_class",
       "name": "BasePlatformAdapter",
@@ -740,6 +754,42 @@
       "to": "app-gate-metrics",
       "type": "depends_on",
       "note": "T1-7：出票持有时长、合法绕过隔离与门控拒绝统计（不污染 offer_metric_quote）"
+    },
+    {
+      "from": "dual-run-validation",
+      "to": "base-offer-queue",
+      "type": "depends_on",
+      "note": "DUAL_RUN=1：专用预检与守护控制 mayi/mangguo 报价队列启停、全量通配及逐账号审计"
+    },
+    {
+      "from": "dual-run-validation",
+      "to": "base-order-fetcher",
+      "type": "depends_on",
+      "note": "DUAL_RUN=1：专用预检与轮询代次控制 mayi/mangguo 待出票抓取及跨绑定登录检查"
+    },
+    {
+      "from": "dual-run-validation",
+      "to": "base-ticket-queue",
+      "type": "depends_on",
+      "note": "DUAL_RUN=1：按当前实例 app_type 预启动出票队列并校验唯一来源账号归属"
+    },
+    {
+      "from": "dual-run-validation",
+      "to": "base-buy-ticket",
+      "type": "depends_on",
+      "note": "DUAL_RUN=1：四系列严格券序重排、条件性 member_pwd 校验与换号实时复核"
+    },
+    {
+      "from": "dual-run-validation",
+      "to": "base-offer-price",
+      "type": "depends_on",
+      "note": "DUAL_RUN=1：报价资格复核、会员价会话一致性与凤凰持卡登录对齐"
+    },
+    {
+      "from": "dual-run-validation",
+      "to": "base-platform-adapter",
+      "type": "depends_on",
+      "note": "DUAL_RUN=1：取票码回传强校验原始中标平台账号，禁止跨账号凭据回退"
     }
   ]
 }

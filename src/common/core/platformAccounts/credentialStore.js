@@ -1,6 +1,7 @@
 // 平台双账号凭据读取（T0-6）
 // 只负责从 platTokens 的账号缓存/旧单账号状态解析凭据，不依赖 runConfig / utils，避免循环依赖。
 
+import { dualRun, platforms } from "../dualPolicy";
 import { platTokens } from "@/store/platTokens";
 
 const TOKEN_FIELD_BY_PLAT = {
@@ -96,6 +97,7 @@ export const resolvePlatformCredentials = (plat, accountId) => {
   const id = String(accountId).trim();
   if (!id) return null;
   const stored = getStoredPlatformAccount(plat, id);
+  if (dualRun && platforms.includes(plat)) return ["9","10"].includes(id) ? stored : null;
   if (id === getCurrentPlatformAccountId()) {
     const legacy = buildLegacyAccountBundle(plat, id);
     return stored ? { ...(legacy || {}), ...stored, platformAccount: id } : legacy;
@@ -106,6 +108,7 @@ export const resolvePlatformCredentials = (plat, accountId) => {
 /** 取票码图片上传等不走平台 axios 的鉴权 token（返回完整 Authorization/Token 值） */
 export const resolveUploadAuthToken = (plat, accountId) => {
   if (accountId === undefined || accountId === null || String(accountId) === "") {
+    if (dualRun && platforms.includes(plat)) return "";
     const tokens = platTokens();
     if (plat === "yinghuasuan") return tokens.yinghuasuanRealToken || "";
     const field = TOKEN_FIELD_BY_PLAT[plat];

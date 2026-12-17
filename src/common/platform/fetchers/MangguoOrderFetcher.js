@@ -1,3 +1,4 @@
+import { ticketLoginCheck } from "@/common/core/loginMapping";
 // 芒果平台订单获取
 // 继承BaseOrderFetcher，实现芒果平台特定的订单获取逻辑
 
@@ -85,9 +86,9 @@ export default class MangguoOrderFetcher extends BaseOrderFetcher {
             plat_name: "mangguo"
           };
         })
-        .filter(item => getCinemaFlag(item))
+        .filter(item => getCinemaFlag(item, true, false, ticketLoginCheck(item)))
         .map(item => {
-          const app_name = getCinemaFlag(item);
+          const app_name = getCinemaFlag(item, true, false, ticketLoginCheck(item));
           return {
             ...item,
             app_name,

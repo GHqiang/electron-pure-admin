@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 // 队列启动与自动恢复模块
 // 用途：
 //   1. startQueues：启动指定平台/影院队列的公共函数，一键启动（queueManage 页面）与崩溃自愈（主进程 reload 后）共用，
@@ -20,6 +21,8 @@ import {
 } from "@/utils/utils";
 
 const SNAPSHOT_KEY = "__queueSnapshot";
+
+export const clearQueueSnapshot = () => window.localStorage.removeItem(SNAPSHOT_KEY);
 
 // 平台名 → platTokens store 的 token 设置 action 名
 // 注意：与 queueManage 页面 setPlatFunObj 保持一致，若新增平台两处需同步维护
@@ -55,6 +58,7 @@ export const getQueueSnapshot = () => {
  * @param {string[]} appTicketQueue - 已启动出票队列的影院列表
  */
 export const saveQueueSnapshot = (platOfferQueue, appTicketQueue) => {
+  if (dualRun) return;
   const snapshot = {
     platOfferQueue,
     appTicketQueue,
@@ -89,6 +93,7 @@ export const startQueues = ({
   startFetch = true,
   startTicket = true
 } = {}) => {
+  if (dualRun) return { startedOffer: [], skippedOffer: [], startedTicket: [], skippedTicket: [] };
   const tokens = platTokens();
   const tableDataStore = usePlatTableDataStore();
   const loginInfoList = getCinemaLoginInfoList();
@@ -172,6 +177,7 @@ export const startQueues = ({
  *   restored=false 表示无快照（崩溃前未一键启动过），未执行恢复
  */
 export const autoRestoreQueues = async (crashReason = "") => {
+  if (dualRun) return { restored:false, startedOffer:[], startedTicket:[] };
   const snapshot = getQueueSnapshot();
   const { platOfferQueue = [], appTicketQueue = [] } = snapshot;
   if (!platOfferQueue.length && !appTicketQueue.length) {

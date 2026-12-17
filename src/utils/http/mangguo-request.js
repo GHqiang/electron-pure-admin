@@ -1,5 +1,6 @@
 // src/utils/axiosInstance.js
 
+import { dualRun } from "@/common/core/dualPolicy";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import {
@@ -32,6 +33,7 @@ instance.interceptors.request.use(
       // 猎人平台接口添加token
       // console.log("tokens.lierenToken", tokens.lierenToken);
       const accountId = config.__platformAccount;
+      if (dualRun && !accountId) throw new Error("缺少平台账号上下文");
       const creds = accountId
         ? getPlatformRequestCredentials("mangguo", config)
         : null;

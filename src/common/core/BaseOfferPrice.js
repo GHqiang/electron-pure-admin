@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { bindOrderCinemaApi } from "@/common/index";
 import { checkLoginAccess, orderLogins } from "./loginMapping";
 import { withAppGate } from "@/common/core/appGateEntry";
@@ -326,6 +327,7 @@ export default class BaseOfferPrice {
         if (metric) metric.failureStage = "rule_match";
         return this.buildErrorResponse();
       }
+      if (dualRun) checkLoginAccess(order,offerRule);
       this.logger.infoSave("最终匹配到的报价规则", offerRule);
       // 1、是否同步平台规则走平台报价过滤
       // 猎人固定报价走平台的时间范围9-23
@@ -677,6 +679,7 @@ export default class BaseOfferPrice {
         ) || list.find(item => item.app_name === appName && item.session_id);
       return target?.session_id || "";
     } catch (error) {
+      if (dualRun) throw error;
       return "";
     }
   }

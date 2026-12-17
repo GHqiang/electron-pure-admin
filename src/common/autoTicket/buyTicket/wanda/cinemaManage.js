@@ -1,3 +1,4 @@
+import { dualRun, compareRank } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 万达影院管理模块
@@ -280,6 +281,7 @@ export default class WandaCinemaManage {
           );
         if (sortMobileList?.length) {
           this.currentParamsList = this.currentParamsList.sort((a, b) => {
+            if (dualRun) return compareRank(sortMobileList,a,b);
             const indexA = sortMobileList.indexOf(a.mobile);
             const indexB = sortMobileList.indexOf(b.mobile);
             if (indexA !== -1 && indexB === -1) return -1;

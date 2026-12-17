@@ -1,3 +1,4 @@
+import { dualRun, redactText, sanitizeDualLogItem } from "@/common/core/dualPolicy";
 // 导入 ExcelJS 库
 import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
@@ -435,7 +436,7 @@ const newGetCinemaFlagFun = item => {
  */
 const getCinemaFlagDetail = (
   item,
-  { isSplitUser = true, isTicketQueue = false, requireSession = false } = {}
+  { isSplitUser = true, isTicketQueue = false, requireSession = false, loginCheck } = {}
 ) => {
   const app_name = newGetCinemaFlagFun(item);
   // 名称兜底也是通过映射表匹配到行并取到 plat_cinema_code，算映射存在
@@ -509,6 +510,10 @@ const getCinemaFlagDetail = (
     };
   }
 
+  if (loginCheck) {
+    const ok = loginCheck(app_name);
+    return { app_name, reason: ok ? "" : "not_login", detail: ok ? {} : { source: "login_policy" }, code_matched: codeMatched };
+  }
   // 进行登录信息过滤
   if (!isLoginByAppName(app_name, isSplitUser)) {
     return {
@@ -617,9 +622,10 @@ const isPullEvidenceEnabled = platName =>
  *   确认接单仅需 order_number，未登录或被禁系列、内部角色影院禁用订单也需先接单占位）
  * @returns {string} 影院标识
  */
-const getCinemaFlag = (item, isSplitUser = true, isTicketQueue = false) => {
+const getCinemaFlag = (item, isSplitUser = true, isTicketQueue = false, loginCheck) => {
   const { app_name, reason } = getCinemaFlagDetail(item, {
     isSplitUser,
+    loginCheck,
     isTicketQueue
   });
   return reason ? undefined : app_name;
@@ -692,13 +698,13 @@ const isLoginByAppName = (app_name, isSplitUser = true) => {
  * @param {boolean} isSplitUser - 是否分用户
  * @returns {Array} 影院登录信息列表
  */
-const getCinemaLoginInfoList = (isSplitUser = true) => {
+const getCinemaLoginInfoList = (isSplitUser = true, verifiedRows = null) => {
   let user_id = tokens?.userInfo?.user_id;
   const phone = tokens?.userInfo?.phone;
   // console.log("user_id", tokens?.userInfo?.user_id, phone);
-  let loginInfoList = window.localStorage.getItem("loginInfoList");
+  let loginInfoList = verifiedRows || window.localStorage.getItem("loginInfoList");
   if (loginInfoList) {
-    loginInfoList = JSON.parse(loginInfoList);
+    loginInfoList = verifiedRows ? verifiedRows.slice() : JSON.parse(loginInfoList);
     // 非研发账号过滤掉研发登录信息
     if (tokens?.userInfo?.user_id != 1) {
       // 重启华熙有张卡需要使用掉（100面额）
@@ -714,9 +720,10 @@ const getCinemaLoginInfoList = (isSplitUser = true) => {
       !item.link_user_id || !isSplitUser ? true : item.link_user_id == user_id
     );
   }
-  if (phone) {
+  if (phone || verifiedRows) {
     loginInfoList = loginInfoList.sort((a, b) => {
       // 优先按 first 字段排序
+      if (verifiedRows) return Number(b.first === "1") - Number(a.first === "1") || Number(b.mobile === phone) - Number(a.mobile === phone);
       if (a.first === "1" && b.first !== "1") return -1;
       if (a.first !== "1" && b.first === "1") return 1;
 
@@ -793,6 +800,8 @@ const getAllowChangeSeatText = (orderInfo = {}) => {
       : undefined;
 };
 
+const maskNotice = value => redactText(value);
+
 const sendWxPusherMessage = async ({
   orderInfo,
   transferTip,
@@ -844,7 +853,7 @@ const sendWxPusherMessage = async ({
   场次：${show_time}; <br/>
   座位：${lockseat}; ${allowChangeSeatText ? "(" + allowChangeSeatText + ")" : ""}<br/>
   中标价：${supplier_end_price}; <br/>
-  最后失败手机号：${last_fail_phone || "-"};<br/>
+  最后失败手机号：${dualRun ? "-" : last_fail_phone || "-"};<br/>
   原因：${failReason};<br/>
   提示：${transferTip};<br/>
   </p>`;
@@ -1005,8 +1014,8 @@ const sendWxPusherMessage = async ({
     contentType: 2,
     verifyPay: false,
     uids: [userInfo.wxCode],
-    summary,
-    content
+    summary: dualRun ? maskNotice(summary) : summary,
+    content: dualRun ? maskNotice(content) : content
   };
   try {
     const response = await axios.post(url, messageData, { headers });
@@ -2150,6 +2159,9 @@ const logUpload = async (order, logList) => {
     try {
       // 预处理日志数据：格式化错误信息、清理不可序列化内容
       const log_list = batch.map(item => {
+        if (dualRun && !String(item.des).startsWith("dual_run.")) {
+          return { opera_time:item.opera_time, level:item.level, des:"客户端业务日志 " + item.level };
+        }
         let info = item.info;
         if (info != null && typeof info === "object" && "error" in info) {
           info = {
@@ -2187,7 +2199,7 @@ const logUpload = async (order, logList) => {
       // 本地兜底：上传失败的日志落盘（userData/logs/logUploadFail-日期.log），
       // 后续排查问题时可查看；写盘失败不影响主流程
       try {
-        saveFailLogToLocal(batch, order);
+        saveFailLogToLocal(dualRun ? batch.map(sanitizeDualLogItem) : batch, order);
       } catch (e) {
         console.error("本地兜底日志写入失败", e);
       }
@@ -2229,10 +2241,15 @@ const traceUpload = async (order, traceList) => {
   if (!traceList.length) return;
   const { order_number, app_name, plat_name, type } = order;
   const { userInfo = {} } = tokens || {};
-  const log_list = traceList.map(item => ({
-    ...item,
-    info: sanitizeLogInfoForUpload(item.info)
-  }));
+  const log_list = traceList.map(item => {
+    if (dualRun && !String(item?.des ?? "").startsWith("dual_run.")) {
+      return sanitizeDualLogItem(item);
+    }
+    return {
+      ...item,
+      info: sanitizeLogInfoForUpload(item.info)
+    };
+  });
   // 分批循环上传（与 logUpload 同模式）；任一批失败即中止（保持"失败不重试不告警"既有语义，
   // 已成功批次不重复发送）
   for (let i = 0; i < log_list.length; i += TRACE_BATCH_SIZE) {

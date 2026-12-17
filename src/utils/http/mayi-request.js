@@ -1,5 +1,6 @@
 // src/utils/axiosInstance.js
 
+import { dualRun } from "@/common/core/dualPolicy";
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import {
@@ -33,6 +34,7 @@ let priKey = ""; // 兜哥商户密钥：9PX4UDEGH3NBODPNMP3LO2EBRTKSYHPW
 instance.interceptors.request.use(
   config => {
     const accountId = config.__platformAccount;
+    if (dualRun && !accountId) throw new Error("缺少平台账号上下文");
     const creds = accountId
       ? getPlatformRequestCredentials("mayi", config)
       : null;

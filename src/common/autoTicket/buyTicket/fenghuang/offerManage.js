@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 凤凰报价管理模块
@@ -243,7 +244,9 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
           item.session_id &&
           useCardMobileList.includes(item.mobile)
       );
-      let fenghuangToken = useLoginList[0]?.session_id;
+      let fenghuangToken =
+        useLoginList[0]?.session_id ||
+        (dualRun ? this.getMemberPriceSessionId(order) : undefined);
       // 从座位信息里获取优惠活动列表
       const verification = {
         cinemaId: cinemaLinkId, scheduleId,
@@ -616,6 +619,7 @@ class getFenghuangOfferPrice extends BaseOfferPrice {
   async fetchAvailableCards(order, cinemaLinkId) {
     const { ticket_num, app_name } = order;
     const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
+          .filter(r => !dualRun || r.member_pwd)
       .filter(item => item.app_name === app_name && item.mobile)
       .map(item => item.mobile);
 

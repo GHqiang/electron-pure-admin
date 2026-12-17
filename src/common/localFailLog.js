@@ -1,3 +1,4 @@
+import { dualRun, sanitizeDualLogItem } from "@/common/core/dualPolicy";
 // 本地兜底日志模块
 // 用途：logUpload 上传失败被丢弃的日志落盘到本地（userData/logs/logUploadFail-日期.log），
 // 便于后续排查问题；经 preload 暴露的 window.ipcRenderer 调主进程写文件，
@@ -31,7 +32,8 @@ export const saveFailLogToLocal = (batch = [], order = {}, customName = "", ipcN
   )}`;
   // 逐条 JSON 行写入，便于按行检索；
   // 单条序列化失败（如 info 含循环引用/函数/BigInt）降级为字符串记录，不影响其余日志落盘
-  const lines = batch.map(item => {
+  const safeBatch = dualRun ? batch.map(sanitizeDualLogItem) : batch;
+  const lines = safeBatch.map(item => {
     try {
       return JSON.stringify({
         ...item,
@@ -50,7 +52,7 @@ export const saveFailLogToLocal = (batch = [], order = {}, customName = "", ipcN
         upload_app: order.app_name || "",
         upload_order: order.order_number || "",
         upload_type: order.type ?? 3,
-        raw: String(item)
+        raw: dualRun ? "[已脱敏]" : String(item)
       });
     }
   });

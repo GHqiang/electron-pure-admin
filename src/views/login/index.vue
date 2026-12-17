@@ -1,4 +1,5 @@
 <script setup>
+import { dualRun } from "@/common/core/dualPolicy";
 import Motion from "./utils/motion";
 import { useRouter } from "vue-router";
 import { message } from "@/utils/message";
@@ -6,6 +7,7 @@ import { loginRules } from "./utils/rule";
 import { useNav } from "@/layout/hooks/useNav";
 import { useLayout } from "@/layout/hooks/useLayout";
 import { useUserStoreHook } from "@/store/modules/user";
+import { removeToken } from "@/utils/auth";
 import { initRouter, getTopMenu } from "@/router/utils";
 import { bg, avatar, illustration } from "./utils/static";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
@@ -132,7 +134,7 @@ const setLocalRuleList = async (rule, user_id) => {
     // 开发者账号暂不同步猎人规则状态
     if (user_id == 1) return;
     // 猎人规则同步检查
-    await checkAndUpdateLierenRuleState(ruleRecords);
+    if (!dualRun) await checkAndUpdateLierenRuleState(ruleRecords);
   } catch (error) {
     console.warn("进入报价队列页面时设置本地规则数据异常", error);
   }
@@ -200,9 +202,15 @@ const onLogin = async formEl => {
             name: ruleForm.username,
             pwd: ruleForm.password
           });
-          console.log("loginRes", JSON.parse(JSON.stringify(loginRes)));
+          if (!dualRun) console.log("loginRes", JSON.parse(JSON.stringify(loginRes)));
           let rule = loginRes.data?.user?.rule;
           let user_id = loginRes.data?.user?.user_id;
+          if (dualRun && !["9", "10"].includes(String(user_id))) {
+            removeToken();
+            message("仅允许 user 9 / user 10 登录验证客户端", { type: "error" });
+            loading.value = false;
+            return;
+          }
           tokens.setSelfPlatToken(loginRes.data);
           await svApi.updateUser({
             login_time: getCurrentTime(),
@@ -241,7 +249,7 @@ const onLogin = async formEl => {
           }
           // 获取后端路由
           await initRouter(rule);
-          let getTopMenuPath = getTopMenu(true).path;
+          const getTopMenuPath = dualRun ? "/set/queueManage" : getTopMenu(true).path;
           console.log("getTopMenuPath", getTopMenuPath);
           router.push(getTopMenuPath).then(() => {
             message("登录成功", { type: "success" });

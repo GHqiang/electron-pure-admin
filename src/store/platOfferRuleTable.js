@@ -1,7 +1,8 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { defineStore } from "pinia";
 
 // 每次优先从localStorage里获取
-let platQueueRule = window.localStorage.getItem("platQueueRule");
+let platQueueRule = dualRun ? null : window.localStorage.getItem("platQueueRule");
 if (platQueueRule) {
   platQueueRule = JSON.parse(platQueueRule);
   platQueueRule = platQueueRule.map(item => ({
@@ -37,7 +38,7 @@ export const usePlatTableDataStore = defineStore("platforms", {
       if (inx > -1) {
         this.items[inx].isEnabled = !this.items[inx].isEnabled;
       }
-      window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
+      if (!dualRun) window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
     },
     // 添加
     addNewItem() {
@@ -52,7 +53,7 @@ export const usePlatTableDataStore = defineStore("platforms", {
         platToken: "",
         isEnabled: false
       }; // 重置表单
-      window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
+      if (!dualRun) window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
     },
     // 保存编辑
     saveEdit(newValue) {
@@ -61,7 +62,7 @@ export const usePlatTableDataStore = defineStore("platforms", {
       if (index > -1) {
         this.items[index] = newValue;
       }
-      window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
+      if (!dualRun) window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
     },
     // 保存麻花新续期token
     saveMahuaNewRefreshToken({ platToken, platSubToken }) {
@@ -70,7 +71,7 @@ export const usePlatTableDataStore = defineStore("platforms", {
       if (index > -1) {
         this.items[index] = { ...this.items[index], platToken, platSubToken };
       }
-      window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
+      if (!dualRun) window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
     },
     // 保存票圣新续期token
     savePiaoShengNewRefreshToken({ platToken, platSubToken }) {
@@ -78,12 +79,12 @@ export const usePlatTableDataStore = defineStore("platforms", {
       if (index > -1) {
         this.items[index] = { ...this.items[index], platToken, platSubToken };
       }
-      window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
+      if (!dualRun) window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
     },
     deleteItem(id) {
       // 模拟删除逻辑
       this.items = this.items.filter(item => item.id !== id);
-      window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
+      if (!dualRun) window.localStorage.setItem("platQueueRule", JSON.stringify(this.items));
     }
   }
 });

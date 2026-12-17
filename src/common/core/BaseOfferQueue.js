@@ -1,4 +1,7 @@
-import { checkLoginAccess } from "./loginMapping";
+import { audit } from "@/common/core/dualAudit";
+import { dualRun } from "@/common/core/dualPolicy";
+import { assertReady } from "./dualRun";
+import { checkLoginAccess, orderLogins } from "./loginMapping";
 // 报价队列基类
 // 提取所有平台报价队列的公共逻辑
 
@@ -158,12 +161,14 @@ export default class BaseOfferQueue {
    * 调度器由 handleNewOrder 在新订单入队时按需启动（空闲时触发 startProcessingQueue）。
    */
   async start() {
+    if (dualRun) assertReady(this.platName);
     // 防止重复启动产生多个并发轮询循环
     if (this.isRunning) {
       console.warn("报价队列已在运行中，忽略重复启动");
       return;
     }
     this.isRunning = true;
+    if (dualRun) this.isOfferRunning = false;
     this.handledOrders = new Map();
     this.queue = [];
     this.lastFetchTime = Date.now();
@@ -208,7 +213,7 @@ export default class BaseOfferQueue {
    * 供 C1 的 not_login 判断与 A17 使用
    */
   _ensureLoginInfoList() {
-    if (this.isTestOrder || !isPullEvidenceEnabled(this.platName)) return;
+    if (dualRun || this.isTestOrder || !isPullEvidenceEnabled(this.platName)) return;
     if (loginInfoRefreshPromise) return;
     if (Date.now() - lastLoginInfoRefreshAt < 5 * 60 * 1000) return;
     lastLoginInfoRefreshAt = Date.now();
@@ -278,8 +283,9 @@ export default class BaseOfferQueue {
    * 完成时不会误释放新一轮的锁。
    */
   _startFetchLoop() {
+    const cycle = this.fetchCycle = Symbol();
     const tick = () => {
-      if (!this.isRunning) return;
+      if (!this.isRunning || cycle !== this.fetchCycle) return;
 
       // 同角色登录列表每 5 分钟最多刷新一次（白名单证据与 17 判断共用）
       this._ensureLoginInfoList();
@@ -369,12 +375,12 @@ export default class BaseOfferQueue {
       // 无论本轮是否执行拉单，都调度下一轮（间隔支持运行时字典调整）
       this.getFetchInterval().then(
         delay => {
-          if (!this.isRunning) return;
+          if (!this.isRunning || cycle !== this.fetchCycle) return;
           this._fetchTimer = setTimeout(tick, delay * 1000);
         },
         () => {
           // getFetchInterval 内部已有 try/catch，此处兜底防止调度链断裂
-          if (!this.isRunning) return;
+          if (!this.isRunning || cycle !== this.fetchCycle) return;
           this._fetchTimer = setTimeout(tick, 5 * 1000);
         }
       );
@@ -389,6 +395,7 @@ export default class BaseOfferQueue {
    * @returns {Promise<number>} 间隔时间（秒）
    */
   async getFetchInterval() {
+    if (dualRun) return 5;
     try {
       const platQueueRule = window.localStorage.getItem("platQueueRule");
       if (!platQueueRule) {
@@ -1059,8 +1066,10 @@ export default class BaseOfferQueue {
         (this.runningCountBySeries.get(sk) || 0) + 1
       );
       this._addRunningOrder(sk, order.order_number);
+      const cycle = this.fetchCycle;
       const p = this.orderHandle(order);
       p.finally(() => {
+        if (dualRun && this.fetchCycle !== cycle) return;
         this.runningCountBySeries.set(
           sk,
           Math.max(0, (this.runningCountBySeries.get(sk) || 0) - 1)
@@ -1098,9 +1107,18 @@ export default class BaseOfferQueue {
       return this._orderHandleForAccount({ ...order });
     }
     const results = [];
+    const cycle = this.fetchCycle;
     for (const accountId of list) {
+      if (dualRun && (!this.isRunning || this.fetchCycle !== cycle)) break;
       const orderForAccount = { ...order, platform_account: accountId };
-      const result = await this._orderHandleForAccount(orderForAccount);
+      audit(orderForAccount, "quote_start", { attempt:results.length+1 });
+      let result;
+      try {
+        result = await this._orderHandleForAccount(orderForAccount);
+      } finally {
+        audit(orderForAccount, "quote_result", { attempt:results.length+1,
+          result:result?.res ? "accepted" : "failed", err_type:Number(result?.err_type) || 0 });
+      }
       recordQuoteOutcome({
         plat: this.platName,
         orderNumber: order.order_number,
@@ -1756,7 +1774,7 @@ export default class BaseOfferQueue {
         log.infoSave("测试单不提交报价", logParams);
         return { res: { msg: "测试单暂不报价" }, offerRule };
       }
-      checkLoginAccess(order);
+      checkLoginAccess(order, offerRule);
       let res;
       try {
         res = await platformAdapter.submitOffer(offerParams, {
@@ -2142,7 +2160,10 @@ export default class BaseOfferQueue {
     const quoteable = [];
     const anyRoleLoginCache = new Map();
     for (const order of orders) {
-      const detail = getCinemaFlagDetail(order, { requireSession: true });
+      const detail = getCinemaFlagDetail(order, { requireSession: true, loginCheck: dualRun ? app_name => {
+        try { return orderLogins({...order,app_name,plat_name:this.platName}).length > 0; }
+        catch { audit({...order,app_name,plat_name:this.platName},"login_denied",{reason:"pre_filter"}); return false; }
+      } : undefined });
       if (["unknown_cinema", "disabled_series"].includes(detail.reason)) {
         continue;
       }

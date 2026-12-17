@@ -1,0 +1,134 @@
+[
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "platform.mayi.quotePullAccounts",
+    "value": "[9]"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "platform.mayi.ticketPullAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "platform.mayi.quoteAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "platform.mangguo.quotePullAccounts",
+    "value": "[9]"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "platform.mangguo.ticketPullAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "platform.mangguo.quoteAccounts",
+    "value": "[9,10]"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "loginPlatformMap",
+    "value": "{\"*\":\"*\"}"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "offerAppGateMode",
+    "value": "off"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "offerAppGateTicketEnabled",
+    "value": "true"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "memberPriceCacheMode",
+    "value": "shadow"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "memberPriceCacheL1TtlMs",
+    "value": "90000"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "memberPriceCacheL0TtlMs",
+    "value": "90000"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "memberPriceCacheTicketNumInKey",
+    "value": "true"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "offerTimeoutGuardMode",
+    "value": "off"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "observe.metricsEnabled",
+    "value": "true"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "observe.gateStatsEnabled",
+    "value": "true"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "observe.ticketVerifyEnabled",
+    "value": "true"
+  },
+  {
+    "scopeType": "global",
+    "scopeKey": "",
+    "configKey": "observe.shadowSampleRate",
+    "value": "1"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
+    "configKey": "activeAppTypes",
+    "value": "[\"sfc_applet\",\"wanda_applet\"]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_A",
+    "configKey": "pullOwnerMode",
+    "value": "on"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "activeAppTypes",
+    "value": "[\"ume_h5\",\"fenghuang_applet\"]"
+  },
+  {
+    "scopeType": "device",
+    "scopeKey": "REPLACE_DEVICE_B",
+    "configKey": "pullOwnerMode",
+    "value": "on"
+  }
+]

@@ -1,3 +1,4 @@
+import { dualRun, compareRank } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 凤凰影院管理模块
@@ -316,6 +317,7 @@ export default class CinemaManage {
           if (sortMobileList?.length) {
             this.currentParamsList = this.currentParamsList.sort((a, b) => {
               // 获取 a.mobile 在 sortMobileList 中的索引（不存在则返回 -1）
+              if (dualRun) return compareRank(sortMobileList,a,b);
               const indexA = sortMobileList.indexOf(a.mobile);
               // 获取 b.mobile 在 sortMobileList 中的索引
               const indexB = sortMobileList.indexOf(b.mobile);
@@ -376,7 +378,7 @@ export default class CinemaManage {
     this.logger.infoSave("获取该影院已维护会员卡列表返回", { list });
 
     // 获取该影院的可用手机号列表
-    let useMobileList = orderLogins(this.order, !this.order.need_unsplit_login)
+    let useMobileList = orderLogins(this.order, !this.order.need_unsplit_login).filter(r => !dualRun || r.member_pwd)
       .filter(
         item => item.app_name === this.appFlag && item.mobile && item.session_id
       )

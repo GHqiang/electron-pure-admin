@@ -1,3 +1,5 @@
+import { stockProbe } from "@/common/core/dualAudit";
+import { dualRun, rankPhones } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 凤凰卡券管理模块
@@ -731,7 +733,7 @@ export default class CardQuanManage {
         const quanStockListByPhone = item.quanStockList.filter(
           itemA => itemA.phone === mobile
         );
-        item.quan_stock = item.quan_stock || 0;
+        item.quan_stock = dualRun ? 0 : item.quan_stock || 0;
         if (quanStockListByPhone?.length) {
           // 最大数当做券库存
           let maxNum = 0;
@@ -782,7 +784,7 @@ export default class CardQuanManage {
         const quanStockListByPhone = item.quanStockList.filter(itemA =>
           useMobileList.includes(itemA.phone)
         );
-        item.quan_stock = item.quan_stock || 0;
+        item.quan_stock = dualRun ? 0 : item.quan_stock || 0;
         if (quanStockListByPhone?.length) {
           // 最大数当做券库存
           let maxNum = 0;
@@ -814,19 +816,19 @@ export default class CardQuanManage {
 
   // 异步更新券库存-报价时
   async syncUpdateQuanStock({ cinemaLinkId, quanTypeList }) {
+    const probe = stockProbe(this.order);
     if (!quanTypeList?.length) return;
     const { app_name } = this.order;
     let logger = new Logger({
       logType: 1
     });
     logger.init(this.order);
-    const targetLoginList = orderLogins(this.order,
+    try {
+      const targetLoginList = orderLogins(this.order,
       !this.order?.need_unsplit_login
     ).filter(
       item => item.app_name === app_name && item.mobile && item.session_id
     );
-    console.log("targetLoginList", targetLoginList);
-    try {
       let needUpdateQuanTypeList = [];
       // 拿着处理过的最大券库存（几个号之间）+对应的更新时间去判断是否要更新（只判断自己号上的）
       let isNeedUpdate = quanTypeList.some(item => {
@@ -879,6 +881,7 @@ export default class CardQuanManage {
         // 获取关联用户每个号的优惠券列表
         for (let i = 0; i < targetLoginList.length; i++) {
           const { session_id, mobile } = targetLoginList[i];
+          probe.query(targetLoginList[i]);
           const quanListAll = await this.getQuanListByPhone({
             session_id,
             cinemaLinkId,
@@ -959,6 +962,11 @@ export default class CardQuanManage {
 
         // 批量更新券库存 + 统一触发一次规则同步（替代循环内逐条 singleUpdateQuanStock）
         // updateTypeList.quanStockList 仍为数组（供上方汇总日志使用），此处序列化后传入
+        if (dualRun) {
+          const live = orderLogins(this.order);
+          if (targetLoginList.some(r => !live.some(v => v.id === r.id && v.session_id === r.session_id)))
+            throw new Error("loginPlatformMap 券库存登录已变更");
+        }
         await batchUpdateQuanStockWithSync({
           list: updateTypeList.map(item => ({
             ...item,
@@ -969,8 +977,10 @@ export default class CardQuanManage {
         });
       }
     } catch (error) {
+      probe.fail(error);
       logger.errorSave("辅助-异步更新券库存-异常", { error });
     } finally {
+      probe.finish();
       logger.logUpload();
     }
   }
@@ -1132,7 +1142,7 @@ export default class CardQuanManage {
       targetQuanList = targetQuanList.filter(
         item => !!item.quanStockList.length
       );
-      let sortMobileList = this.getSortedPhones(targetQuanList, quanValueList);
+      let sortMobileList = dualRun ? rankPhones(targetQuanList,quanValueList,ticket_num,useMobileList) : this.getSortedPhones(targetQuanList, quanValueList);
       if (sortMobileList) {
         console.log("sortMobileList", sortMobileList);
         this.logger.infoSave("获取排序手机列表返回", {

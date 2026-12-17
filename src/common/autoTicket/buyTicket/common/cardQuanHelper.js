@@ -1,3 +1,4 @@
+import { dualRun, rankPhones } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * 卡券相关的通用工具方法（跨系列复用）
@@ -251,6 +252,7 @@ export function sortPhonesByQuanValueAndStock({
   const allowedPhones = new Set((useMobileList || []).filter(Boolean));
   const normalized = normalizeQuanTypeList(quanTypeList);
 
+  if (dualRun) return rankPhones(normalized,values,ticket_num,useMobileList);
   let target = normalized.filter(i => values.includes(i.quan_value));
 
   target = target.map(item => {
@@ -326,7 +328,7 @@ export function buildUsableCardList({
   logger
 }) {
   let list = normalizeCardUsage(rawCardList || []);
-  const useMobileList = getLoginMobileList(appFlag, order);
+  const useMobileList = dualRun ? orderLogins(order).filter(r => r.member_pwd).map(r => r.mobile) : getLoginMobileList(appFlag, order);
   list = filterCardsByLoginMobiles(list, appFlag, useMobileList, order);
   list = filterCardsByUsageLimit(list, ticket_num);
   list = filterCardsByCinemaLink(list, cinemaIdOrCode);

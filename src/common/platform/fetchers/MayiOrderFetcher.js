@@ -1,3 +1,4 @@
+import { ticketLoginCheck } from "@/common/core/loginMapping";
 // 蚂蚁平台订单获取
 // 继承BaseOrderFetcher，实现蚂蚁平台特定的订单获取逻辑
 
@@ -80,9 +81,9 @@ export default class MayiOrderFetcher extends BaseOrderFetcher {
             plat_name: "mayi"
           };
         })
-        .filter(item => getCinemaFlag(item))
+        .filter(item => getCinemaFlag(item, true, false, ticketLoginCheck(item)))
         .map(item => {
-          const app_name = getCinemaFlag(item);
+          const app_name = getCinemaFlag(item, true, false, ticketLoginCheck(item));
           return {
             ...item,
             app_name,

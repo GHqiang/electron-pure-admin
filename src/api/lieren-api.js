@@ -1,3 +1,5 @@
+import { dualRun } from "@/common/core/dualPolicy";
+const blockedRuleWrite = () => Promise.reject(new Error("双机包禁止猎人规则写入"));
 /**
  * @description: 猎人平台api列表
  */
@@ -44,16 +46,16 @@ const orderDetail = params =>
   axios.post("/lieren/openapi/order/details", params);
 
 // 添加修改规则
-const ruleAdd = params => axios.post("/lieren/openapi/rule/add", params);
+const ruleAdd = dualRun ? blockedRuleWrite : params => axios.post("/lieren/openapi/rule/add", params);
 
 // 删除规则
-const ruleDel = params => axios.post("/lieren/openapi/rule/del", params);
+const ruleDel = dualRun ? blockedRuleWrite : params => axios.post("/lieren/openapi/rule/del", params);
 
 // 查看规则列表
 const ruleList = params => axios.post("/lieren/openapi/rule/list", params);
 
 // 修改规则状态
-const ruleState = params => axios.post("/lieren/openapi/rule/state", params);
+const ruleState = dualRun ? blockedRuleWrite : params => axios.post("/lieren/openapi/rule/state", params);
 
 // 院线列表
 const ruleGroup = params => axios.post("/lieren/openapi/rule/group", params);

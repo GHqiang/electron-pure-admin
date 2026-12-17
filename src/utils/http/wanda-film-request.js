@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 // src/utils/http/wanda-film-request.js
 // 万达电影直连 API 请求实例（wandafilm.com 域名）
 // 通过后端 /wanda-film-ser/ 代理转发，自动完成 Wanda 签名
@@ -92,6 +93,7 @@ const createAxios = ({ app_name, login, timeout = 25 }) => {
       }
       // 网络观测：在途请求计数（弹窗取证用）
       trackRequestStart(config.url);
+      if (dualRun) login?.check(config);
       return config;
     },
     error => {

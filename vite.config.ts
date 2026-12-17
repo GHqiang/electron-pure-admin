@@ -217,7 +217,9 @@ export default ({ command, mode }: ConfigEnv): UserConfigExport => {
         }
       }
     },
+    ...(process.env.DUAL_RUN === "1" ? { esbuild: { drop: ["console"] as ("console")[] } } : {}),
     define: {
+      __DUAL_RUN__: JSON.stringify(process.env.DUAL_RUN === "1"),
       __INTLIFY_PROD_DEVTOOLS__: false,
       __APP_INFO__: JSON.stringify(__APP_INFO__)
     }

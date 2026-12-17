@@ -1,3 +1,6 @@
+import { audit } from "../dualAudit";
+import { dualRun } from "@/common/core/dualPolicy";
+import { assertReady, refreshRows } from "../dualRun";
 // 平台适配器"列表拉取"方法包装（T0-5 唯一改造接缝；T0-6 按账号拉单）
 // 关联设计：doc/plans/2026-12-16-T0-5-拉单owner与本机分发详细设计.md §3.2 / §3.4
 //           doc/plans/2026-12-16-T0-6-平台双账号详细设计.md §2.5
@@ -82,17 +85,26 @@ const accountsForMethod = (plat, method) => {
  * @param {string} plat 平台名
  * @returns {{routed: Array, discarded: Array}}
  */
-export const routeOrders = (list, plat, sources) => {
+export function acceptsType(plat,type) {
   const allowed = getAllowedAppTypes(plat);
+  return dualRun ? !!type && !!allowed?.includes(type) : !type || !allowed || allowed.includes(type);
+}
+
+export const routeOrders = (list, plat, sources) => {
   const routed = [];
   const discarded = [];
   for (const item of list) {
     // isTicketQueue=true：只走影院编码映射，不做登录/禁用判断（那些判断属于订阅端）
-    const detail = getCinemaFlagDetail(item, { isTicketQueue: true });
+    const lookup = dualRun ? {
+      cinema_code:item.cinemaStdCode ?? item.relation_to_cinema?.cinema_code ?? item.cinema_code,
+      cinema_name:String(item.cinemaName ?? item.cinema_name ?? ""),
+      city_name:String(item.cityName ?? item.city_name ?? "")
+    } : item;
+    const detail = getCinemaFlagDetail(lookup, { isTicketQueue: true });
     const appName = detail?.app_name || "";
     const appType = appName ? GET_APP_INFO(appName)?.app_type_code || "" : "";
-    const orderNo = sources ? ticketOrderNo(item, plat) : resolveOrderNo(item);
-    if (appType && allowed && !allowed.includes(appType)) {
+    const orderNo = sources || dualRun ? ticketOrderNo(item, plat) : resolveOrderNo(item);
+    if ((dualRun && (!orderNo || detail.reason)) || !acceptsType(plat,appType)) {
       discarded.push({ orderNo, appName, appType });
       continue;
     }
@@ -116,7 +128,8 @@ const recordDiscard = (plat, method, discarded) => {
   const now = Date.now();
   if (now - stat.lastLogAt >= LOG_INTERVAL_MS) {
     stat.lastLogAt = now;
-    logUpload(
+    if (dualRun) audit({plat_name:plat}, "discard", {reason:method, filtered_count:stat.count});
+    else logUpload(
       { plat_name: plat, type: 1 },
       [
         {
@@ -247,6 +260,7 @@ const fetchDirectAllAccounts = async (adapter, originalFn, plat, method, params,
   let ids = accounts;
   if (method !== "fetchOrderList") {
     ids = await loadTicketAccounts(plat, accounts);
+    if (dualRun && ids.length !== accounts.length) throw new Error("待出票账号凭据不全");
     if (!ids.length) throw new Error(`[平台账号] ${plat} 无可用待出票账号凭据`);
   } else if (accounts.length) {
     await ensurePlatformAccounts(plat, accounts);
@@ -258,9 +272,13 @@ const fetchDirectAllAccounts = async (adapter, originalFn, plat, method, params,
   ));
   const results = [];
   settled.forEach((item, i) => {
+    if (dualRun && (item.status !== "fulfilled" || item.value.list.length)) {
+      audit({plat_name:plat,pull_account:ids[i]}, "pull", {reason:method, result:item.status, candidate_count:item.value?.list?.length || 0});
+    }
     if (item.status === "fulfilled") results.push(item.value);
     else console.warn(`[平台账号] ${plat}.${method} 账号 ${ids[i]} 拉单失败`);
   });
+  if (dualRun && results.length !== ids.length) throw new Error("存在平台账号拉单失败");
   if (!results.length) throw settled[0].reason;
   return results;
 };
@@ -293,7 +311,13 @@ export const wrapAdapterListMethods = (adapter, platName) => {
   Object.keys(originals).forEach(method => {
     const original = originals[method];
     adapter[method] = async params => {
+      if (dualRun) {
+        assertReady(platName);
+        await refreshRows();
+      }
       const state = await ensurePullOwnerRole(platName);
+      if (dualRun) assertReady(platName);
+      if (dualRun && state.mode !== "on") throw new Error("owner 未启用");
       const accounts = accountsForMethod(platName, method);
       if (!state.mode || state.mode === "off") {
         const results = await fetchDirectAllAccounts(

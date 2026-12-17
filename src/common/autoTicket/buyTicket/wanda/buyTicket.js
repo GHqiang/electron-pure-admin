@@ -1,3 +1,5 @@
+import { audit } from "@/common/core/dualAudit";
+import { dualRun } from "@/common/core/dualPolicy";
 /**
  * 万达出票主流程模块
  *
@@ -63,7 +65,7 @@ class WandaBuyTicket extends BaseBuyTicket {
         item.app_name === this.appFlag &&
         item.mobile &&
         item.session_id &&
-        item.member_pwd
+        (dualRun || item.member_pwd)
     );
     this.logger.infoSave("获取该影院登录信息返回", {
       currentParamsList: this.currentParamsList
@@ -152,6 +154,9 @@ class WandaBuyTicket extends BaseBuyTicket {
         // 由于登录信息顺序会被cinemaManage.js调整，故需要重新赋值
         this.currentParamsList = buyTicketInfo.currentParamsList;
         const phone = this.currentParamsList[0].mobile;
+        audit(this.order,"ticket_rank",{login_id:this.currentParamsList[0]?.id,
+          login_ids:this.currentParamsList.map(r=>r.id).join(","),
+          rank:String(this.offerRule?.offer_type)==="1" ? "coupon" : "card_or_auto"});
         this.logger.infoSave(`首次出票手机号-${phone}`);
         buyTicketInfo.session_id = this.currentParamsList[0].session_id;
 
@@ -838,7 +843,7 @@ class WandaBuyTicket extends BaseBuyTicket {
   // 转单或换号处理
   async transferOrChangePhone(params, buyTicketInfo) {
     const { offerRule, currentParamsInx, currentParamsList } = this;
-    if (currentParamsInx === currentParamsList.length - 1) {
+    if (currentParamsInx === currentParamsList.length - 1 || !this.canSwitchLogin()) {
       const transferParams = await this.orderManage.transferOrder(params);
       return { offerRule, transferParams };
     } else {

@@ -1,3 +1,6 @@
+import { stockProbe } from "@/common/core/dualAudit";
+import { dualRun, needsPassword } from "@/common/core/dualPolicy";
+import { getInstanceAppType } from "@/utils/utils";
 import { orderLogins } from "@/common/core/loginMapping";
 // 公共券库存更新逻辑
 import {
@@ -87,16 +90,16 @@ export async function syncUpdateQuanStock({
   getQuanListByPhone,
   extraParams = {}
 }) {
+  const probe = stockProbe(order);
   const { app_name, plat_name, order_number, app_type_code } = order;
   // 内部独立日志：券库存更新全流程日志收集后一次上传，不受调用方 logger 上传时机影响
   // （控制台照常打印，便于实时观察；上传独立于报价/出票流程）
   const logger = new Logger({ logType: 1 });
   logger.init(order);
-  let targetLoginList = orderLogins(order, !order?.need_unsplit_login).filter(
+  try {
+    let targetLoginList = orderLogins(order, !order?.need_unsplit_login).filter(
     item => item.app_name === app_name && item.mobile && item.session_id
   );
-  console.log("targetLoginList", targetLoginList);
-  try {
     let needUpdateQuanTypeList = [];
     // 拿着处理过的最大券库存（几个号之间）+对应的更新时间去判断是否要更新（只判断自己号上的）
     let isNeedUpdate = quanTypeList.some(item => {
@@ -143,6 +146,7 @@ export async function syncUpdateQuanStock({
       // 获取关联用户每个号的优惠券列表
       for (let i = 0; i < targetLoginList.length; i++) {
         const { session_id, mobile } = targetLoginList[i];
+        probe.query(targetLoginList[i]);
         const quanListAll = await getQuanListByPhone({
           session_id,
           ...extraParams,
@@ -246,16 +250,23 @@ export async function syncUpdateQuanStock({
         updateTypeList: formatQuanTypeSummaryForLog(updateTypeList)
       });
       // 批量更新券库存 + 统一触发一次规则同步（替代循环内逐条 singleUpdateQuanStock）
-      await batchUpdateQuanStockWithSync({
-        list: updateTypeList,
+      if (dualRun) {
+          const live = orderLogins(order);
+          if (targetLoginList.some(r => !live.some(v => v.id === r.id && v.session_id === r.session_id)))
+            throw new Error("loginPlatformMap 券库存登录已变更");
+        }
+        await batchUpdateQuanStockWithSync({
+          list: updateTypeList,
         app_name,
         logger
       });
     }
   } catch (error) {
     // 辅助-前缀：券库存同步异常设根因会污染出票 err_msg，前缀排除；errorSave 保证 L1 可见
-    logger.errorSave("辅助-异步更新券库存-异常", { error });
+    probe.fail(error);
+      logger.errorSave("辅助-异步更新券库存-异常", { error });
   } finally {
+    probe.finish();
     // 内部 logger：券库存全流程日志统一一次上传
     logger.logUpload();
   }
@@ -298,7 +309,7 @@ export async function batchUpdateQuanStockWithSync({ list, app_name, logger }) {
       costMs: Date.now() - batchStartAt
     });
     // 2. 统一触发一次猎人规则同步（用完整 list，含 quan_value 供缓存 key 与规则匹配）
-    await batchCheckLierenFixedRule({ list, app_name, logger });
+    if (!dualRun) await batchCheckLierenFixedRule({ list, app_name, logger });
   } catch (error) {
     logger.errorSave("辅助-批量更新券库存-异常", {
       error,
@@ -678,7 +689,7 @@ export async function getQuanTypeListByApp({
       const quanStockListByPhone = item.quanStockList.filter(itemA =>
         useMobileList.includes(itemA.phone)
       );
-      item.quan_stock = item.quan_stock || 0;
+      item.quan_stock = dualRun ? 0 : item.quan_stock || 0;
       if (quanStockListByPhone?.length) {
         // 最大数当做券库存
         let maxNum = 0;
@@ -757,7 +768,7 @@ export async function filterFixedRulesByDailyTicketCount({
   });
   console.log("realAvailableMobiles", realAvailableMobiles);
 
-  if (!realAvailableMobiles.length) return fixedAmountRuleList;
+  if (!realAvailableMobiles.length) return dualRun ? fixedAmountRuleList.filter(r => !r.quanValue) : fixedAmountRuleList;
   // 2. 用真正的可用手机号列表调接口获取当天各手机号在该影院的已出票券数
   let todayCountMap = {};
   try {
@@ -800,6 +811,7 @@ export async function filterFixedRulesByDailyTicketCount({
         if (Number(p.quan_stock) < needQuanNum) continue;
         const mobile = p.phone;
         const login = loginList.find(l => l.mobile === mobile);
+        if (dualRun && (!login || (needsPassword(rule,getInstanceAppType()) && !login.member_pwd))) continue;
         const limit = login?.daily_ticket_count;
         if (limit == null || limit === "" || Number(limit) <= 0) return true;
         const used = todayCountMap[mobile] ?? 0;

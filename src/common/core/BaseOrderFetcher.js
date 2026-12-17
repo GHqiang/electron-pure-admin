@@ -1,3 +1,6 @@
+import { orderLogins } from "./loginMapping";
+import { dualRun } from "@/common/core/dualPolicy";
+import { assertReady } from "./dualRun";
 // 订单获取基类
 // 提取所有平台订单获取的公共逻辑
 
@@ -62,6 +65,7 @@ export default class BaseOrderFetcher {
    * 启动队列
    */
   async start() {
+    if (dualRun) assertReady(this.platName);
     // 防止重复启动产生多个并发轮询循环，导致同一订单被重复派发
     if (this.isRunning) {
       console.warn("订单自动获取队列已在运行中，忽略重复启动", this.platName);
@@ -83,11 +87,14 @@ export default class BaseOrderFetcher {
       console.warn(`[平台账号] ${this.platName} 待出票凭据预加载异常`, error);
     });
 
-    while (this.isRunning) {
+    const cycle = this.fetchCycle = Symbol();
+    while (this.isRunning && cycle === this.fetchCycle) {
       await mockDelay(5);
+      if (!this.isRunning || cycle !== this.fetchCycle) return;
       // 本轮拉单前统计平台级 logger 中"拉单失败"类 error 日志数（对比用）
       const failLogsBefore = countFetchFailLogs(this.logger);
       await this.fetchOrders();
+      if (dualRun && (!this.isRunning || cycle !== this.fetchCycle)) return;
       // T0-5：本轮从本机分发取到的订单批量 ACK（未 ACK 由 hub 租约到期重放）
       flushPullDispatchAck(this.platName, "fetchStayConfirmList");
       flushPullDispatchAck(this.platName, "fetchTicketOrderList");
@@ -315,8 +322,8 @@ export default class BaseOrderFetcher {
 
               // 排查分析：诊断队列状态和登录信息
               const queueState = window.appTicketQueueObj?.[order.appName];
-              const loginInfoList =
-                window.getCinemaLoginInfoList?.(false) || [];
+              let loginInfoList = [];
+              try { loginInfoList = dualRun ? orderLogins(order) : window.getCinemaLoginInfoList?.(false) || []; } catch { /* unavailable */ }
               const hasLogin = loginInfoList.some(
                 item => item.app_name === order.appName
               );

@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import {
   filterLoginRows,
   orderLogins,
@@ -139,12 +140,13 @@ export function createOrderCinemaApi(order, rows, options = {}) {
   if (!factory) throw new Error("未找到可隔离登录的影院 API：" + app_name);
   const { staticRows = false } = options;
   // 按 login_record.id 记录本次隔离实例内合法刷新出的 sid/tid，热更新移除该账号后自动失效
+  const initialIds = new Set(rows.map(r => String(r.id)));
   const refreshedById = new Map();
   const resolveRows = () =>
     (staticRows
       ? filterLoginRows(order, rows)
       : orderLogins(order, !order?.need_unsplit_login)
-    ).filter(row => row && row.app_name === app_name && row.mobile && row.session_id);
+    ).filter(row => row && row.app_name === app_name && row.mobile && row.session_id && (!dualRun || initialIds.has(String(row.id))));
   const collectRefreshed = currentRows => {
     const refreshedSessions = new Set();
     const refreshedTids = new Set();
@@ -167,6 +169,7 @@ export function createOrderCinemaApi(order, rows, options = {}) {
         appName: app_name,
         platName: order?.plat_name,
         refreshedSessions,
+        refreshedById,
         refreshedTids
       });
     },
@@ -184,7 +187,7 @@ export function createOrderCinemaApi(order, rows, options = {}) {
       if (!mobile) return false;
       const currentRows = resolveRows();
       const matched = currentRows.filter(row => row.mobile === mobile);
-      if (!matched.length) return false;
+      if (!matched.length || (dualRun && matched.length !== 1)) return false;
       for (const row of matched) {
         const key = String(row.id);
         let entry = refreshedById.get(key);

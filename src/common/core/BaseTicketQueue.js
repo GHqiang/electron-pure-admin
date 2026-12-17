@@ -1,3 +1,6 @@
+import { audit } from "@/common/core/dualAudit";
+import { dualRun } from "@/common/core/dualPolicy";
+import { assertReady } from "./dualRun";
 // 出票队列基类
 // 提取所有平台出票队列的公共逻辑
 
@@ -135,6 +138,7 @@ export default class BaseTicketQueue {
    * 启动队列
    */
   async start() {
+    if (dualRun) assertReady("mayi",this.appFlag);
     // 防止重复启动导致 handledOrders 被清空，破坏防重机制
     if (this.isStart) {
       this.logger.warn(`${this.appFlag}队列已在运行中，忽略重复启动`);
@@ -143,6 +147,7 @@ export default class BaseTicketQueue {
     this.prevOrderNumber = "";
     this.queue = [];
     this.handledOrders = new Map();
+    this.ticketCycle = Symbol();
     this.isStart = true;
     this.logger.warn(`${this.appFlag}队列启动，开始监听是否有新订单`);
   }
@@ -153,6 +158,7 @@ export default class BaseTicketQueue {
    */
   async handleNewOrder(event) {
     if (!this.isStart) return;
+    const cycle = this.ticketCycle;
 
     const isAgain = event.detail?.isAgain;
     let order = event.detail;
@@ -171,6 +177,7 @@ export default class BaseTicketQueue {
         order.app_name || order.appName
       )?.app_type_code;
     }
+    if (dualRun && !["mayi", "mangguo"].includes(order.plat_name)) return;
     // 2026-08-21：出票订单快照入内存缓存（window 级）——出票失败后第一时间"重新出票"
     // 依赖 L1/L2 日志查询还原订单，但日志上传为 fire-and-forget 异步串行链，失败瞬间
     // 可能尚未落盘/入库，查询必然失败；内存快照零网络依赖即时可用；
@@ -204,10 +211,14 @@ export default class BaseTicketQueue {
     if (!this.isTestOrder) {
       try {
         const owner = await resolveTicketOwner(order, { reissue: !!isAgain });
+        if (dualRun && (!this.isStart || cycle !== this.ticketCycle)) return;
         if (owner.ambiguous || !owner.ownerAccount) {
+          audit(order,"ticket_denied",{reason:"ownership_conflict"});
           this.reportOwnershipAmbiguous(order, owner);
           return;
         }
+        if (dualRun) assertReady(order.plat_name,this.appFlag);
+        audit(order,"ticket_source",{result:String(owner.ownerAccount)});
         if (
           order.pull_account &&
           String(order.pull_account) !== String(owner.ownerAccount)
@@ -652,7 +663,8 @@ export default class BaseTicketQueue {
    * 开始处理队列
    */
   async startProcessingQueue() {
-    while (this.queue.length > 0 && this.isRunning) {
+    const cycle = this.ticketCycle;
+    while (this.queue.length > 0 && this.isRunning && cycle === this.ticketCycle) {
       const order = this.queue.shift();
 
       if (order) {
@@ -731,6 +743,7 @@ export default class BaseTicketQueue {
                 continue;
               }
             }
+            if (dualRun && (!this.isStart || cycle !== this.ticketCycle)) return;
             res = await this.orderHandle(order, logger, gateLease);
             // 出票绕过也必须先失效。普通失败无需占用通道等待记录。
             const success = !this.isTestOrder && !!res?.submitRes;
@@ -790,7 +803,7 @@ export default class BaseTicketQueue {
       }
     }
 
-    this.isRunning = false;
+    if (cycle === this.ticketCycle) this.isRunning = false;
   }
 
   /**

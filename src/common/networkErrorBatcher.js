@@ -12,6 +12,7 @@
 //   4) 不再依赖 utils.logUpload —— 消除 utils → sv-api → sv-request → batcher 循环依赖。
 // 注意：仅网络错误（弹窗路径）走本模块；正常业务日志不受影响。
 
+import { dualRun, sanitizeDualLogItem } from "@/common/core/dualPolicy";
 import axios from "axios";
 import { platTokens } from "@/store/platTokens";
 import { getServerBaseUrl } from "@/common/serverHost";
@@ -41,7 +42,8 @@ let isFlushing = false; // flush 串行互斥（防多链并发占 6 槽）
 export const enqueueNetworkError = (order = {}, logList = []) => {
   if (!logList.length) return;
   if (queue.length >= QUEUE_LIMIT) return; // 超限丢弃（D3 本地已兜底）
-  queue.push({ order, logList });
+  const safeLogList = dualRun ? logList.map(sanitizeDualLogItem) : logList;
+  queue.push({ order, logList: safeLogList });
   if (queue.length >= BATCH_MAX) {
     flush();
     return;
@@ -86,8 +88,9 @@ const flush = async () => {
  */
 const uploadOne = async (order, logList) => {
   const { order_number = "", app_name = "", plat_name = "", type = 3 } = order;
+  const safeLogList = dualRun ? logList.map(sanitizeDualLogItem) : logList;
   // 清理特殊表情，避免后端入库失败（与 utils.logUpload 行为一致）
-  const cleaned = JSON.stringify(logList).replace(
+  const cleaned = JSON.stringify(safeLogList).replace(
     /[\u{1F600}-\u{1F64F}]/gu,
     ""
   );

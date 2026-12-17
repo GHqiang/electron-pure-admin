@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * SFC报价管理模块
@@ -846,6 +847,7 @@ class getSfcOfferPrice extends BaseOfferPrice {
         }));
         this.logger.infoSave("获取该影院已维护会员卡列表返回", { list });
         const useMobileList = orderLogins(order || this.order, !order?.need_unsplit_login)
+          .filter(r => !dualRun || r.member_pwd)
           .filter(
             item => item.app_name === app_name && item.mobile && item.session_id
           )

@@ -1,3 +1,4 @@
+import { dualRun, compareRank } from "@/common/core/dualPolicy";
 /**
  * 登录信息获取与排序工具
  * 统一封装各影院系列登录账号的获取和排序逻辑
@@ -81,6 +82,7 @@ export function sortLoginByCardPhones(list, cardLinkMobile) {
 export function sortLoginByQuanPhones(list, quanMobileList) {
   if (!quanMobileList?.length) return list;
   return list.slice().sort((a, b) => {
+    if (dualRun) return compareRank(quanMobileList,a,b);
     const indexA = quanMobileList.indexOf(a.mobile);
     const indexB = quanMobileList.indexOf(b.mobile);
     if (indexA !== -1 && indexB === -1) return -1;

@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { attachTracking } from "@/common/networkMonitor";
 // src/utils/axiosInstance.js
 
@@ -710,6 +711,7 @@ const createAxios = ({ app_name, login, timeout = 20 }) => {
       config.headers["USER-ID"] = user_id;
       config.headers["RULE"] = rule;
       // console.log('请求config', config)
+      if (dualRun) login?.check(config);
       return config;
     },
     error => {

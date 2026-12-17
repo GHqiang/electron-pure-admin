@@ -1,3 +1,5 @@
+import { dualRun } from "@/common/core/dualPolicy";
+import { audit } from "@/common/core/dualAudit";
 // 平台适配器基类
 // 提供统一的平台操作接口，子类实现平台特定的逻辑
 
@@ -194,6 +196,14 @@ export default class BasePlatformAdapter {
    * @returns {Promise<Object>} 提交结果
    */
   async submitTicketCode(order, qrcode, options = {}) {
+    if (dualRun && !order?.onlyTicketCode) {
+      const id = String(this.platformAccountId);
+      if (!["9","10"].includes(id) || !["mayi","mangguo"].includes(this.platName) ||
+          [order?.platform_account, order?.pull_account].some(v => v && String(v) !== id)) {
+        throw new Error("取票码回传账号不符");
+      }
+      audit({...order,platform_account:id},"ticket_upload",{result:"start"});
+    }
     const log = this._getLogger(options);
     const { flag } = options; // 2-异步上传（对齐 platManage.submitTicketCode 的 flag 入参）
 

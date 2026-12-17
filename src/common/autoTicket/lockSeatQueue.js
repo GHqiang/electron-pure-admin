@@ -1,3 +1,5 @@
+import { dualRun } from "@/common/core/dualPolicy";
+import { identity } from "@/common/core/dualRun";
 import { filterLoginRows, isLoginRestricted } from "@/common/core/loginMapping";
 import { withAppGate, parentGate } from "@/common/core/appGateEntry";
 import {
@@ -334,6 +336,7 @@ class OrderAutoLockSeatQueue {
   // 获取目标影院小号的登录上下文（限制模式下返回隔离 API，防止回退到共享主号）
   async getLocalLoginContext({ rule, app_name, plat_name }, logList) {
     try {
+      if (dualRun && String(rule) !== String(identity().rule)) throw new Error("小号角色不符");
       const loginOrder = { app_name, plat_name };
       const restricted = isLoginRestricted(loginOrder);
       const loginRes = await svApi.queryLoginList({
@@ -347,11 +350,11 @@ class OrderAutoLockSeatQueue {
         des: "获取目标影院小号的登录信息返回",
         level: "info",
         info: {
-          loginRes
+          count: loginRes?.data?.loginList?.length
         }
       });
       let loginRecords = loginRes.data.loginList || [];
-      const matchedRows = filterLoginRows(loginOrder, loginRecords);
+      const matchedRows = filterLoginRows(loginOrder, dualRun ? loginRecords.filter(r => r.is_xiaohao == 1 && r.rule == rule) : loginRecords);
       const session_id = matchedRows[0]?.session_id;
       const api = restricted
         ? createOrderCinemaApi(loginOrder, matchedRows, { staticRows: true })

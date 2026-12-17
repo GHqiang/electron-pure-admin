@@ -1,3 +1,4 @@
+import { dualRun } from "@/common/core/dualPolicy";
 // sfc请求拦截器封装
 import axios from "axios";
 import { ElMessage } from "element-plus";
@@ -145,6 +146,7 @@ const createAxios = ({ group, app_name, login, timeout = 20 }) => {
         }
       }
       // console.log('请求config', config)
+      if (dualRun) login?.check(config);
       return config;
     },
     error => {

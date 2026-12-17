@@ -44,7 +44,7 @@ const buildBundle = (plat, account) => {
  * @param {string[]} [accountIds] 未传则加载该平台三类配置涉及的全部账号
  * @returns {Promise<Array>} 已成功载入/缓存命中的 bundle 数组
  */
-export const ensurePlatformAccounts = async (plat, accountIds, requireBundle = false) => {
+export const ensurePlatformAccounts = async (plat, accountIds, requireBundle = false, forceRefresh = false) => {
   if (!plat) return [];
   let desired = normalizeIds(accountIds);
   if (!desired.length) {
@@ -59,7 +59,7 @@ export const ensurePlatformAccounts = async (plat, accountIds, requireBundle = f
   const currentId = getCurrentPlatformAccountId();
   const singleLegacyOnly =
     !requireBundle && desired.length === 1 && desired[0] === currentId;
-  const missing = singleLegacyOnly
+  const missing = forceRefresh ? desired : singleLegacyOnly
     ? []
     : desired.filter(id => !store.platformAccounts?.[plat]?.[id]);
   if (missing.length) {
@@ -97,7 +97,11 @@ export const ensurePlatformAccounts = async (plat, accountIds, requireBundle = f
       })();
       inFlight.set(flightKey, task);
     }
-    await inFlight.get(flightKey);
+    const fresh = await inFlight.get(flightKey);
+    if (forceRefresh) {
+      if (fresh.length !== desired.length) return [];
+      return desired.map(id => fresh.find(b => b.platformAccount === id)).filter(Boolean);
+    }
   }
   return desired
     .map(id => store.platformAccounts?.[plat]?.[id])

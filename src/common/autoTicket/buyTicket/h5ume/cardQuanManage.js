@@ -1,3 +1,4 @@
+import { dualRun, rankPhones } from "@/common/core/dualPolicy";
 import { orderLogins } from "@/common/core/loginMapping";
 /**
  * H5UME卡券管理模块
@@ -298,7 +299,7 @@ export default class H5UmeCardQuanManage {
       targetQuanList = targetQuanList.filter(
         item => !!item.quanStockList.length
       );
-      let sortMobileList = this.getSortedPhones(targetQuanList, quanValueList);
+      let sortMobileList = dualRun ? rankPhones(targetQuanList,quanValueList,ticket_num,useMobileList) : this.getSortedPhones(targetQuanList, quanValueList);
       if (sortMobileList) {
         this.logger.infoSave("获取排序手机列表返回", { sortMobileList });
         return sortMobileList;
@@ -345,7 +346,7 @@ export default class H5UmeCardQuanManage {
         !this.order?.need_unsplit_login
       )
         .filter(
-          item => item.app_name === appFlag && item.mobile && item.session_id
+          item => item.app_name === appFlag && item.mobile && item.session_id && (!dualRun || item.member_pwd)
         )
         .map(item => item.mobile);
       let cardListByMobile = list.filter(item =>

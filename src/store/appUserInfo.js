@@ -121,13 +121,13 @@ export const appUserInfo = defineStore("appUserInfo", {
       //   }
       //   return true;
       // });
-      console.warn(`设置影院登录信息`, list);
+      console.warn("设置影院登录记录数", list.length);
       this.loginInfoList = list;
       window.localStorage.setItem("loginInfoList", JSON.stringify(list));
     },
     // 设置全部登录信息含小号
     setAllLoginInfoList(list) {
-      console.warn(`设置影院全部登录信息`, list);
+      console.warn("设置影院登录记录数", list.length);
       this.allLoginInfoList = list;
     },
     getAllLoginInfoList: state => {

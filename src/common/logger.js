@@ -1,3 +1,4 @@
+import { dualRun, redactText } from "@/common/core/dualPolicy";
 // logger.js - 统一日志处理
 import {
   logUpload, // 日志上传
@@ -73,6 +74,12 @@ export default class Logger {
   }
 
   log(level, message, isSave, meta) {
+    // Dual events contain only allow-listed identifiers. Legacy payloads can contain credentials.
+    const approved = dualRun && String(message).startsWith("dual_run.");
+    if (dualRun && !approved) {
+      meta = undefined;
+      message = /获取.+列表异常/.test(String(message)) ? "获取订单列表异常" : "客户端业务日志 " + level;
+    }
     const timestamp = new Date().toLocaleString().replaceAll("/", "-");
     if (this.isPrint) {
       // console[level](`[${timestamp}] ${message}`, meta);
@@ -92,7 +99,7 @@ export default class Logger {
     // V3：L1 收窄（type 1/2/3，2026-08-21 用户确认规则）：异常日志（L1/opera_record）
     // 只收 errorSave——infoSave/warnSave 一律不入 L1（原"降级-/辅助- 前缀白名单放行"移除），
     // errorSave 全量入 L1 不设条数上限；全部 Save 日志只落 L2 明细
-    if (isSaveIntent && this.v3Mode && isCoreLogType && level !== "error") {
+    if (!approved && isSaveIntent && this.v3Mode && isCoreLogType && level !== "error") {
       isSave = false;
     }
     // type 4/5/6 保持原逻辑：info/warn 仅降级/辅助前缀入 L1
@@ -253,12 +260,14 @@ export default class Logger {
 
   getLastErrMsg() {
     // V3：优先根因（非降级/辅助的最近 errorSave），其次最近错误缓存
-    if (this._rootErrCache) return this._rootErrCache.message;
-    if (this._lastErrCache) return this._lastErrCache.message;
-    const errInfoObj = this.logList
-      .filter(item => item.level === "error")
-      .reverse()?.[0];
-    return errInfoObj?.des || "";
+    const raw = this._rootErrCache
+      ? this._rootErrCache.message
+      : this._lastErrCache
+        ? this._lastErrCache.message
+        : this.logList
+            .filter(item => item.level === "error")
+            .reverse()?.[0]?.des || "";
+    return dualRun ? redactText(raw) : raw;
   }
   getLastErrMsgAndInfo() {
     try {
@@ -266,9 +275,11 @@ export default class Logger {
       const cache = this._rootErrCache || this._lastErrCache;
       if (cache) {
         const { message, meta } = cache;
+        const err_msg = dualRun ? redactText(message) : message;
+        const rawInfo = formatErrInfo(meta?.error || meta) || "";
         return {
-          err_msg: message,
-          err_info: formatErrInfo(meta?.error || meta) || ""
+          err_msg,
+          err_info: dualRun ? redactText(rawInfo) : rawInfo
         };
       }
       const errInfoObj = this.logList
@@ -277,7 +288,9 @@ export default class Logger {
       let err_msg = errInfoObj?.des || "";
       let err_info =
         formatErrInfo(errInfoObj?.info?.error || errInfoObj?.info) || "";
-      return { err_msg, err_info };
+      return dualRun
+        ? { err_msg: redactText(err_msg), err_info: redactText(err_info) }
+        : { err_msg, err_info };
     } catch (error) {
       return { err_msg: "", err_info: "" };
     }

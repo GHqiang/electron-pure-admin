@@ -1,10 +1,11 @@
+import { dualRun } from "@/common/core/dualPolicy";
 import { defineStore } from "pinia";
 
 const PLATFORM_ACCOUNTS_KEY = "platAccountTokens";
 let platformAccounts = {};
 try {
   platformAccounts =
-    JSON.parse(window.localStorage.getItem(PLATFORM_ACCOUNTS_KEY) || "{}") || {};
+    dualRun ? {} : JSON.parse(window.localStorage.getItem(PLATFORM_ACCOUNTS_KEY) || "{}") || {};
 } catch {
   platformAccounts = {};
 }
@@ -124,10 +125,10 @@ export const platTokens = defineStore("platTokens", {
     },
     // 设置自身平台token
     setSelfPlatToken(data) {
-      console.warn("设置自身平台token", data);
+      if (!dualRun) console.warn("设置自身平台token", data);
       this.selfToken = data.token;
       // 测试使用
-      if (data.user.user_id == 1) {
+      if (!dualRun && data.user.user_id == 1) {
         data.user.user_id = 9;
         data.user.phone = "13073792313";
         // data.user.user_id = 10;
@@ -144,7 +145,7 @@ export const platTokens = defineStore("platTokens", {
       this.selfToken = "";
     },
     setMemberPwd(data) {
-      console.log("设置会员卡密码", data);
+      if (!dualRun) console.log("设置会员卡密码", data);
       this.userInfo.member_pwd = data;
     },
     // T0-6：合并写入某平台的账号凭据包并持久化（不触碰旧单账号字段）
@@ -176,6 +177,7 @@ export const platTokens = defineStore("platTokens", {
       return next;
     },
     persistPlatformAccounts() {
+      if (dualRun) return;
       try {
         window.localStorage.setItem(
           PLATFORM_ACCOUNTS_KEY,

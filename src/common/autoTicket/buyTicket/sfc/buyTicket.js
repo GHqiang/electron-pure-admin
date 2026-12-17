@@ -1,3 +1,5 @@
+import { audit } from "@/common/core/dualAudit";
+import { dualRun } from "@/common/core/dualPolicy";
 /**
  * SFC系列出票主流程模块
  *
@@ -113,7 +115,7 @@ class SfcBuyTicket extends BaseBuyTicket {
         item.app_name === appFlag &&
         item.mobile &&
         item.session_id &&
-        item.member_pwd
+        (dualRun || item.member_pwd)
     );
 
     this.logger.infoSave("获取该影院登录信息返回", {
@@ -267,6 +269,9 @@ class SfcBuyTicket extends BaseBuyTicket {
 
         this.currentPhone =
           this.currentParamsList[this.currentParamsInx]?.mobile;
+        audit(this.order,"ticket_rank",{login_id:this.currentParamsList[0]?.id,
+          login_ids:this.currentParamsList.map(r=>r.id).join(","),
+          rank:String(this.offerRule?.offer_type)==="1" ? "coupon" : "card_or_auto"});
         this.logger.infoSave(`首次出票手机号-${this.currentPhone}`);
         // 记录当前使用的手机号，出票失败消息会带上（最后失败的手机号）
         this.order.last_fail_phone = this.currentPhone || "";
@@ -679,6 +684,7 @@ class SfcBuyTicket extends BaseBuyTicket {
       }
 
       const cur = this.currentParamsList[this.currentParamsInx] || {};
+      if (dualRun && card_id && !cur.member_pwd) throw new Error("loginPlatformMap 缺少必要的会员密码");
       const pay_password = cur.member_pwd ? encode(cur.member_pwd) : "";
 
       const buyTicketRes = await this.orderManage.buyTicket({
